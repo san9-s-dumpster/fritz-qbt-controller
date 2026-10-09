@@ -155,7 +155,10 @@ python -m fritz_qbt --config config.toml --dry-run
 ```
 
 Logs show UTC sample timestamps, sample age, upstream percentage, observed mode
-and the decision reason. Log-line timestamps use the machine's local timezone.
+and the decision reason. Upload rates automatically use KiB/s or MiB/s, matching
+qBittorrent's binary units; an uncapped profile is shown as `unlimited`. Config
+values named `upload_kbps` remain decimal KB/s (1000 bytes/s), while 1 KiB/s is
+1024 bytes/s. Log-line timestamps use the machine's local timezone.
 All output goes to stderr (or the journal under systemd). Exit codes: 0 success,
 1 failed one-shot poll, 2 configuration/startup problem. Continuous polling logs
 errors and recovers with bounded backoff, honoring a longer AVM login `BlockTime`.

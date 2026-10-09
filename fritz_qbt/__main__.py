@@ -15,6 +15,8 @@ from .fritzbox import FritzBox
 from .http import HttpClient
 from .qbittorrent import QBittorrent
 from .service import Controller
+from .formatting import cap
+from .tiers import cap_bytes
 
 
 @contextmanager
@@ -66,9 +68,9 @@ def main(argv=None):
                      "DRY-RUN" if dry_run else "LIVE CONTROL", settings.strategy,
                      settings.poll_seconds, settings.poll_phase_seconds)
             if settings.strategy == "tiers":
-                log.info("Node estimate=%.1f Mbit/s emergency>=%.1f%% cap=%.3f KB/s reserve=%.1fpp release=%.0fs",
+                log.info("Node estimate=%.1f Mbit/s emergency>=%.1f%% cap=%s reserve=%.1fpp release=%.0fs",
                          settings.tiers.node_capacity_mbps, settings.tiers.emergency_at,
-                         settings.tiers.emergency_upload_kbps, settings.tiers.reserve_percent,
+                         cap(cap_bytes(settings.tiers.emergency_upload_kbps)), settings.tiers.reserve_percent,
                          settings.tiers.release_seconds)
             else:
                 log.info("Enable>=%.1f%% restore<=%.1f%% hold=%.0fs",

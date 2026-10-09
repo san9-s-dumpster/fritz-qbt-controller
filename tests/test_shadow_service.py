@@ -43,7 +43,7 @@ class ShadowServiceTests(unittest.TestCase):
         output = "\n".join(logs.output)
         self.assertIn("window unverified", output)
         self.assertIn("own=20.00% neighbors=20.00% credited=20.00pp", output)
-        self.assertIn("qbt_window=2000.000 KB/s", output)
+        self.assertIn("qbt_window=1.91 MiB/s", output)
         self.assertEqual(self.qbt.cap_commands + self.qbt.commands, [])
 
     def test_apply_only_sends_legacy_decision_even_if_shadow_proposes_another_cap(self):

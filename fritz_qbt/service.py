@@ -9,6 +9,7 @@ from .policy import Policy
 from .tiers import TierPolicy
 from .adaptive import AdaptivePolicy
 from .telemetry import UploadHistory
+from .formatting import cap, rate
 
 log = logging.getLogger("fritz_qbt")
 
@@ -114,20 +115,20 @@ class Controller:
         actual = self.qbittorrent.get_upload_limit()
         current = actual if not self.dry_run or self._simulated_limit is None else self._simulated_limit
         if sample.timestamp == self.last_processed:
-            log.info("No new upstream sample; observed upload cap=%d B/s", actual)
+            log.info("No new upstream sample; observed upload cap=%s", cap(actual))
             return
         decision = self.tier_policy.decide(sample.upstream_percent, current, self.monotonic())
         self._fresh(sample)
         stamp = datetime.fromtimestamp(sample.timestamp, timezone.utc).isoformat()
-        log.info("Upstream total=%.2f%% sample=%s age=%.0fs upload=%d B/s decision=%d B/s (%s)",
-                 sample.upstream_percent, stamp, age, current, decision.upload_bytes, decision.reason)
+        log.info("Upstream total=%.2f%% sample=%s age=%.0fs upload=%s decision=%s (%s)",
+                 sample.upstream_percent, stamp, age, cap(current), cap(decision.upload_bytes), decision.reason)
         if self.settings.adaptive.shadow_enabled:
             self._log_shadow(sample, actual)
         if current == decision.upload_bytes:
             return
         if self.dry_run:
-            log.info("DRY-RUN: would set upload cap=%d B/s (%.3f KB/s; actual=%d B/s)",
-                     decision.upload_bytes, decision.upload_bytes / 1000, actual)
+            log.info("DRY-RUN: would set upload cap=%s (actual=%s)",
+                     cap(decision.upload_bytes), cap(actual))
             self._simulated_limit = decision.upload_bytes
         else:
             def before_write(observed):
@@ -138,7 +139,7 @@ class Controller:
             confirmed = self.qbittorrent.ensure_upload_limit(
                 decision.upload_bytes, dry_run=False, before_write=before_write,
             )
-            log.info("Verified qBittorrent upload cap=%d B/s", confirmed)
+            log.info("Verified qBittorrent upload cap=%s", cap(confirmed))
 
     def _log_shadow(self, sample, actual):
         """Compare against real observations, never a pretend dry-run upload."""
@@ -149,14 +150,14 @@ class Controller:
         log.info(
             "SHADOW ONLY (window unverified): total=%.2f%% own=%s neighbors=%s "
             "credited=%.2fpp background_max=%.2f%% qbt_window=%s coverage=%s "
-            "actual_cap=%.3f KB/s budget=%.3f KB/s proposed=%.3f KB/s (%s)",
+            "actual_cap=%s budget=%s proposed=%s (%s)",
             sample.upstream_percent,
             "unavailable" if own is None else f"{own:.2f}%",
             "unavailable" if own is None else f"{sample.upstream_percent - own:.2f}%",
             decision.credited_percent, decision.background_percent,
-            "warming up/unavailable" if window is None else f"{window.bytes_per_second / 1000:.3f} KB/s",
+            "warming up/unavailable" if window is None else rate(window.bytes_per_second),
             "unavailable" if window is None else f"{window.covered_seconds:.1f}/{window.duration_seconds:.1f}s",
-            actual / 1000, decision.budget_bytes / 1000, decision.upload_bytes / 1000,
+            cap(actual), cap(decision.budget_bytes), cap(decision.upload_bytes),
             decision.reason,
         )
 
