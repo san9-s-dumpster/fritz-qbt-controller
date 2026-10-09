@@ -13,6 +13,10 @@ class ProtocolError(ControllerError):
     pass
 
 
+class SegmentSeriesMismatch(ProtocolError):
+    """A segment snapshot has inconsistent total upstream/downstream lengths."""
+
+
 class AuthenticationError(ControllerError):
     pass
 

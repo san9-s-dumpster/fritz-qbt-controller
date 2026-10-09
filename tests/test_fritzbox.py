@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from fritz_qbt.errors import AuthenticationError, HttpStatus, LoginBlocked, ProtocolError
+from fritz_qbt.errors import AuthenticationError, HttpStatus, LoginBlocked, ProtocolError, TransportError
 from fritz_qbt.fritzbox import FritzBox, SEGMENT_PATH, challenge_response, parse_segment
 
 
@@ -119,6 +119,64 @@ class SegmentTests(unittest.TestCase):
         for body in ([], None, {}, {"data": {}}, {**segment(), "data": []}):
             with self.subTest(body=body), self.assertRaises(ProtocolError):
                 parse_segment(body)
+
+
+class SegmentRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.http = Mock()
+        self.sleep = Mock()
+        self.client = FritzBox(self.http, "user", "test-secret", sleep=self.sleep)
+        self.client._sid = "0123456789abcdef"
+        body = segment()
+        body["data"][1]["downstream"].pop()
+        self.mismatch = json.dumps(body).encode()
+
+    def test_one_retry_reads_a_fresh_snapshot_without_relogin(self):
+        self.http.request.side_effect = [self.mismatch, json.dumps(segment([40])).encode()]
+        with self.assertLogs("fritz_qbt", level="WARNING") as logs:
+            sample = self.client.read_sample()
+        self.assertEqual(sample.upstream_percent, 40)
+        self.assertEqual(sample.timestamp, 1791547200)
+        self.sleep.assert_called_once_with(1)
+        self.assertEqual(self.http.request.call_count, 2)
+        self.assertEqual(self.http.request.call_args_list[0], self.http.request.call_args_list[1])
+        self.assertIn("retrying once", logs.output[0])
+
+    def test_persistent_mismatch_fails_after_one_retry(self):
+        self.http.request.return_value = self.mismatch
+        with self.assertLogs("fritz_qbt", level="WARNING"), self.assertRaisesRegex(ProtocolError, "series lengths"):
+            self.client.read_sample()
+        self.assertEqual(self.http.request.call_count, 2)
+        self.sleep.assert_called_once_with(1)
+
+    def test_other_invalid_data_and_transport_errors_are_not_retried(self):
+        malformed = segment()
+        malformed["data"][1]["downstream"] = None
+        for response in (b"invalid-json", json.dumps(segment([101])).encode(),
+                         json.dumps(malformed).encode(), TransportError("unavailable"), HttpStatus(500)):
+            with self.subTest(response=response):
+                self.http.request.reset_mock()
+                self.http.request.side_effect = [response]
+                with self.assertRaises((ProtocolError, TransportError)):
+                    self.client.read_sample()
+                self.assertEqual(self.http.request.call_count, 1)
+        self.sleep.assert_not_called()
+
+    def test_retry_failure_is_propagated_without_another_request(self):
+        self.http.request.side_effect = [self.mismatch, TransportError("unavailable")]
+        with self.assertLogs("fritz_qbt", level="WARNING"), self.assertRaises(TransportError):
+            self.client.read_sample()
+        self.assertEqual(self.http.request.call_count, 2)
+        self.sleep.assert_called_once_with(1)
+
+    def test_retry_does_not_rearm_authentication_renewal(self):
+        self.http.request.side_effect = [HttpStatus(403), session(), session("abcdef0123456789"),
+                                        self.mismatch, HttpStatus(403)]
+        with self.assertLogs("fritz_qbt", level="WARNING"), self.assertRaises(AuthenticationError):
+            self.client.read_sample()
+        self.assertEqual(self.http.request.call_count, 5)
+        self.sleep.assert_called_once_with(1)
+        self.assertIsNone(self.client._sid)
 
 
 class AuthTests(unittest.TestCase):

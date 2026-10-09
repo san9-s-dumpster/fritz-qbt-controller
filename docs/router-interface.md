@@ -34,6 +34,15 @@ own derived timestamp. The optional `own.upstream` reading is selected at that
 ambiguous, mismatched, non-finite or out-of-range own data is unavailable, while
 a valid total reading remains usable by the existing control strategies.
 
+If the total upstream and downstream arrays have different lengths, the client
+waits one second and retries the segment GET once with a fresh response. It logs
+`Segment series lengths do not match; retrying once in 1s`. Both responses must
+pass the same validation; persistent mismatch follows the normal failed-poll
+backoff and preserves the cap. A successful retry stays within the current poll
+and does not clear upload history or recovery. Other invalid data and connection
+errors do not receive this extra retry, and SID renewal remains limited to once
+per read. No qBittorrent setting commands are retried.
+
 Neither this collector nor the observed publication timing establishes the
 router's averaging-window boundaries. A timestamp at a minute boundary does
 not prove that it represents the preceding minute's average. Treat any such

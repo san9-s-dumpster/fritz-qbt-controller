@@ -5,18 +5,20 @@ See CREDITS.md and docs/router-interface.md for source attribution.
 """
 
 import hashlib
+import logging
 import math
 import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-from .errors import AuthenticationError, HttpStatus, LoginBlocked, ProtocolError
+from .errors import AuthenticationError, HttpStatus, LoginBlocked, ProtocolError, SegmentSeriesMismatch
 from .http import parse_json
 from .docsis import parse_upstream_channels
 
 ZERO_SID = "0000000000000000"
 SEGMENT_PATH = "/api/v0/monitor/segment/0"
+log = logging.getLogger("fritz_qbt")
 
 
 def challenge_response(challenge: str, password: str) -> str:
@@ -96,8 +98,10 @@ def parse_segment(body) -> Sample:
     downstream = totals[0].get("downstream")
     if not isinstance(upstream, list) or not upstream:
         raise ProtocolError("Missing total upstream samples")
-    if not isinstance(downstream, list) or len(upstream) != len(downstream):
-        raise ProtocolError("Segment series lengths do not match")
+    if not isinstance(downstream, list):
+        raise ProtocolError("Missing total downstream samples")
+    if len(upstream) != len(downstream):
+        raise SegmentSeriesMismatch("Segment series lengths do not match")
     for index in range(len(upstream) - 1, -1, -1):
         if upstream[index] is None:
             continue
@@ -112,12 +116,13 @@ def parse_segment(body) -> Sample:
 
 
 class FritzBox:
-    def __init__(self, http, username: str, password: str, monotonic=time.monotonic):
+    def __init__(self, http, username: str, password: str, monotonic=time.monotonic, *, sleep=time.sleep):
         self.http = http
         self.username = username
         self._password = password
         self._sid = None
         self._monotonic = monotonic
+        self._sleep = sleep
         self._blocked_until = 0.0
 
     def login(self):
@@ -150,21 +155,27 @@ class FritzBox:
     def read_sample(self) -> Sample:
         if self._sid is None:
             self.login()
-        try:
-            raw = self.http.request(SEGMENT_PATH, headers={"Authorization": "AVM-SID " + self._sid})
-        except HttpStatus as exc:
-            if exc.status not in {401, 403}:
-                raise
-            self._sid = None
-            self.login()
+        renewed = retried_series = False
+        while True:
             try:
                 raw = self.http.request(SEGMENT_PATH, headers={"Authorization": "AVM-SID " + self._sid})
-            except HttpStatus as retry:
-                if retry.status in {401, 403}:
-                    self._sid = None
+            except HttpStatus as exc:
+                if exc.status not in {401, 403}:
+                    raise
+                self._sid = None
+                if renewed:
                     raise AuthenticationError("FRITZ!Box segment access denied after login") from None
-                raise
-        return parse_segment(parse_json(raw))
+                self.login()
+                renewed = True
+                continue
+            try:
+                return parse_segment(parse_json(raw))
+            except SegmentSeriesMismatch:
+                if retried_series:
+                    raise
+                retried_series = True
+                log.warning("Segment series lengths do not match; retrying once in 1s")
+                self._sleep(1)
 
     def read_channels(self, default_symbol_rate_ksps=5120):
         """Read docInfo via POST; this queries the UI and changes no router setting."""

@@ -1,3 +1,4 @@
+import json
 import unittest
 from dataclasses import replace
 from unittest.mock import Mock
@@ -6,13 +7,14 @@ from fritz_qbt.adaptive import AdaptiveSettings
 from fritz_qbt.config import Endpoint, Settings
 from fritz_qbt.docsis import DocsisSettings, parse_upstream_channels
 from fritz_qbt.errors import TransportError
-from fritz_qbt.fritzbox import Sample
+from fritz_qbt.fritzbox import FritzBox, Sample
 from fritz_qbt.qbittorrent import TransferStats
 from fritz_qbt.service import Controller
 from fritz_qbt.tiers import cap_bytes
 from tests.test_service import Clock
 from tests.test_tier_service import FakeTierQbt
 from tests.test_docsis import channels
+from tests.test_fritzbox import segment
 
 
 class AdaptiveServiceTests(unittest.TestCase):
@@ -65,6 +67,27 @@ class AdaptiveServiceTests(unittest.TestCase):
         self.assertLessEqual(self.qbt.limit - cap_bytes(2500), 500_000)
         self.assertEqual(self.qbt.limit % 1024, 0)
         self.assertEqual(self.qbt.commands, [])
+
+    def test_successful_segment_retry_preserves_upload_history_and_recovery(self):
+        self.assertTrue(self.poll())
+        safe_since = self.controller.adaptive_policy._safe_since
+        original_reading = self.controller.upload_history.readings[0]
+        self.advance()
+        stamp = self.clock.wall - self.clock.wall % 60
+        body = segment([40], last=stamp)
+        body["data"][1]["downstream"] = []
+        http = Mock()
+        http.request.side_effect = [json.dumps(body).encode(), json.dumps(segment([40], last=stamp)).encode()]
+        sleep = Mock(side_effect=self.clock.advance)
+        self.controller.fritzbox = FritzBox(http, "user", "test-secret", sleep=sleep)
+        self.controller.fritzbox._sid = "0123456789abcdef"
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertTrue(self.controller.poll_once())
+        self.assertEqual(self.controller.failures, 0)
+        self.assertEqual(self.controller.adaptive_policy._safe_since, safe_since)
+        self.assertEqual(self.controller.upload_history.readings[0], original_reading)
+        self.assertEqual(self.qbt.cap_commands, [])
+        sleep.assert_called_once_with(1)
 
     def test_dry_run_compares_real_measurements_without_writes_or_fake_caps(self):
         self.controller.dry_run = True
