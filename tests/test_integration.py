@@ -28,6 +28,9 @@ def fake_server():
     state = Mock()
     state.mode = False
     state.supports_set = True
+    state.cookie_name = "SID"
+    state.login_body = b"Ok."
+    state.login_status = 200
     state.sample = segment([80])
     state.events = []
     state.changes = []
@@ -78,12 +81,14 @@ def fake_server():
                 return
             if path == "/qbt/api/v2/auth/login":
                 if form == {"username": ["admin & user"], "password": ["test secret & +"]}:
-                    self.respond(200, b"Ok.", {"Set-Cookie": "SID=fake-session; Path=/qbt; HttpOnly"})
+                    self.respond(state.login_status, state.login_body, {
+                        "Set-Cookie": state.cookie_name + "=fake-session; Path=/qbt; HttpOnly",
+                    })
                 else:
                     self.respond(200, b"Fails.")
                 return
             if path.startswith("/qbt/api/"):
-                if "SID=fake-session" not in self.headers.get("Cookie", ""):
+                if state.cookie_name + "=fake-session" not in self.headers.get("Cookie", ""):
                     self.respond(403)
                     return
                 if self.headers.get("Referer") != state.base_url + "/qbt/":
@@ -128,6 +133,23 @@ def clients(state):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_qbt_52_cookie_works_with_empty_200_and_204_responses(self):
+        for status in (200, 204):
+            with self.subTest(status=status), fake_server() as state:
+                state.cookie_name = "QBT_SID_8080"
+                state.login_body = b""
+                state.login_status = status
+                settings, fritz, qbt = clients(state)
+                clock = Clock()
+                controller = Controller(settings, fritz, qbt,
+                                        wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+                with self.assertLogs("fritz_qbt", level="INFO") as logs:
+                    self.assertTrue(controller.poll_once())
+                self.assertEqual(state.changes, [])
+                self.assertIn("DRY-RUN: would set alternative", "\n".join(logs.output))
+                self.assertEqual(state.events.count(("POST", "/qbt/api/v2/auth/login")), 1)
+                self.assertNotIn("fake-session", "\n".join(logs.output))
+
     def test_real_http_login_cookies_hysteresis_and_hold(self):
         for supports_set in (True, False):
             with self.subTest(supports_set=supports_set), fake_server() as state:

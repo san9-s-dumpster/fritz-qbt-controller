@@ -1,4 +1,5 @@
 import unittest
+from http.cookiejar import Cookie, CookieJar
 from unittest.mock import Mock
 
 from fritz_qbt.errors import AuthenticationError, HttpStatus, ProtocolError, TransportError
@@ -6,11 +7,27 @@ from fritz_qbt.qbittorrent import QBittorrent
 
 
 class QbtTests(unittest.TestCase):
-    def client(self, replies, *, logged_in=True):
+    def client(self, replies, *, logged_in=True, cookie_name="SID", cookie_expires=None):
         http = Mock()
         http.base_url = "http://localhost:8080/qbt"
-        http.request.side_effect = replies
-        http.has_cookie.return_value = True
+        http.cookies = CookieJar()
+        http.cookies.clear = Mock(wraps=http.cookies.clear)
+        responses = iter(replies)
+
+        def request(path, **kwargs):
+            result = next(responses)
+            if isinstance(result, Exception):
+                raise result
+            if path == "/api/v2/auth/login" and result.strip() in {b"Ok.", b""} and cookie_name:
+                http.cookies.set_cookie(Cookie(
+                    version=0, name=cookie_name, value="test-session", port=None, port_specified=False,
+                    domain="localhost", domain_specified=False, domain_initial_dot=False,
+                    path="/qbt", path_specified=True, secure=False, expires=cookie_expires,
+                    discard=cookie_expires is None, comment=None, comment_url=None, rest={},
+                ))
+            return result
+
+        http.request.side_effect = request
         client = QBittorrent(http, "admin & user", "super-secret")
         client._authenticated = logged_in
         return client, http
@@ -30,10 +47,44 @@ class QbtTests(unittest.TestCase):
             client.get_mode()
 
     def test_success_without_sid_cookie_rejected(self):
-        client, http = self.client([b"Ok."], logged_in=False)
-        http.has_cookie.return_value = False
+        client, http = self.client([b"Ok."], logged_in=False, cookie_name=None)
         with self.assertRaises(AuthenticationError):
             client.get_mode()
+
+    def test_qbt_52_empty_login_body_with_port_cookie_is_accepted(self):
+        client, http = self.client([b"", b"1"], logged_in=False, cookie_name="QBT_SID_8080")
+        self.assertTrue(client.get_mode())
+        self.assertTrue(client._authenticated)
+        self.assertEqual(http.request.call_count, 2)
+
+    def test_cookie_can_use_internal_port_behind_reverse_proxy(self):
+        client, _ = self.client([b"", b"0"], logged_in=False, cookie_name="QBT_SID_9090")
+        self.assertFalse(client.get_mode())
+        self.assertTrue(client._authenticated)
+
+    def test_empty_login_body_without_cookie_is_rejected(self):
+        client, http = self.client([b""], logged_in=False, cookie_name=None)
+        with self.assertRaises(AuthenticationError):
+            client.get_mode()
+        self.assertFalse(client._authenticated)
+        self.assertEqual(http.request.call_count, 1)
+
+    def test_unrelated_or_malformed_cookie_is_not_a_session(self):
+        for name in ("other", "QBT_SID_", "QBT_SID_bad", "QBT_SID_8080_extra"):
+            client, _ = self.client([b""], logged_in=False, cookie_name=name)
+            with self.subTest(name=name), self.assertRaises(AuthenticationError):
+                client.get_mode()
+
+    def test_expired_session_cookies_are_rejected(self):
+        for name in ("SID", "QBT_SID_8080"):
+            client, _ = self.client([b"Ok."], logged_in=False, cookie_name=name, cookie_expires=1)
+            with self.subTest(name=name), self.assertRaises(AuthenticationError):
+                client.get_mode()
+
+    def test_qbt_52_expired_read_session_renews_once(self):
+        client, http = self.client([HttpStatus(403), b"", b"1"], cookie_name="QBT_SID_8080")
+        self.assertTrue(client.get_mode())
+        self.assertEqual(http.request.call_count, 3)
 
     def test_already_correct_does_not_send_command(self):
         client, http = self.client([b"1"])

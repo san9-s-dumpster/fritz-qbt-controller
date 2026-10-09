@@ -5,7 +5,8 @@ Inspected DOCSight **main** on 2026-10-09, directly from these source files:
 - [app/fritzbox.py](https://github.com/itsDNNS/docsight/blob/main/app/fritzbox.py)
 - [app/collectors/segment_utilization.py](https://github.com/itsDNNS/docsight/blob/main/app/collectors/segment_utilization.py)
 
-This is source-level confirmation, not verification against this user's router.
+The initial inspection was source-level confirmation. A subsequent authenticated
+read-only check on the local router confirmed login and fresh segment data.
 Links track main; no specific commit or installed DOCSight version is claimed.
 
 DOCSight requests `login_sid.lua?version=2&username=…`, handles a `2$` challenge
@@ -66,11 +67,20 @@ passes freshness checks. There is no rescaling from 0–1 or 0–255.
 specifies POST `/api/v2/auth/login`, the SID session cookie, a matching Referer,
 GET `/api/v2/transfer/speedLimitsMode` (0/1), and POST
 `/api/v2/transfer/toggleSpeedLimitsMode`.
+[Current authentication source](https://github.com/qbittorrent/qBittorrent/blob/master/src/webui/webapplication.cpp)
+uses cookies named `QBT_SID_<server port>`. On the local qBittorrent 5.2.4
+(Web API 2.15.1), successful login returned an empty body and `QBT_SID_8080`;
+an authenticated mode read then succeeded. The controller supports both this
+format and older `Ok.`/`SID` responses, while requiring a non-empty, unexpired
+session cookie. Empty responses alone do not count as authentication success.
 [Current source](https://github.com/qbittorrent/qBittorrent/blob/master/src/webui/api/transfercontroller.cpp)
 also implements POST `setSpeedLimitsMode` with `mode=0` or `mode=1`. The controller
 tries that explicit setter; on 404/405 it re-reads and uses the older toggle.
 Both paths read the resulting mode for verification. Network errors do not cause
 an immediate mutation retry. The next poll first reads the current mode.
 
-Authentication and mode changes were tested against simulated servers only.
-No live router or qBittorrent settings were accessed during development.
+Regression tests cover both login formats using simulated servers, including
+empty 200/204 responses, cookie reuse, and expired or missing cookies. An
+authenticated dry-run on the local router and qBittorrent also succeeded.
+Actual mode changes have only been tested against simulated servers; no local
+qBittorrent preferences or speed modes were changed during these checks.

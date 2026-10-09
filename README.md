@@ -5,11 +5,14 @@ utilization** from the router and switches between qBittorrent's existing normal
 and alternative speed limits. Requires Python 3.11+; no runtime dependencies.
 
 The initial implementation is complete and tested with mocks and local fake HTTP
-servers. It has **not been verified on your FRITZ!Box or running qBittorrent**.
+servers. An authenticated, read-only dry-run has also verified router login,
+fresh segment data, and mode reads from qBittorrent 5.2.4 (Web API 2.15.1).
+Actual speed-mode changes have only been tested against simulated servers.
 The included systemd unit defaults to dry-run and has not been installed or started.
 
-Validation on 2026-10-09: **85 tests passed**, including authenticated local HTTP
-integration tests for explicit setting and legacy toggling. The systemd user unit
+Validation on 2026-10-09: **92 tests passed**, including authenticated local HTTP
+integration tests for explicit setting, legacy toggling, and both older and
+qBittorrent 5.2 login formats. The systemd user unit
 passed `systemd-analyze --user verify`. A local `.venv` was created with access to
 the system's build tools; the project was installed there in editable mode without
 downloading dependencies, and its command-line entry point was checked. No global
@@ -57,7 +60,7 @@ opt-in for writes; omitting it always means dry-run.
 See [router-interface.md](docs/router-interface.md) for inspected DOCSight code,
 the JSON schema and timestamp formula, AVM authentication references, and the
 qBittorrent API compatibility strategy. The private router endpoint is confirmed
-from DOCSight source; local firmware compatibility remains to be checked.
+from DOCSight source and an authenticated read-only check on the local router.
 
 ## Start locally in dry-run
 
@@ -170,10 +173,10 @@ disabled to keep credentials at the configured endpoint. Configure the final
 URL directly, including a reverse-proxy base path when needed.
 
 Development used Arch, Python 3.14.7 and systemd 262. No packages were installed
-globally. Tests use synthetic data and simulated services only. Next validate
-your router's response and sample ages with `--dry-run --once`, then observe a
-longer dry-run before enabling control. Credentials and confirmation are needed
-for that live step, not for the completed offline implementation.
+globally. Tests use synthetic data and simulated services only. A separate
+authenticated one-shot dry-run confirmed local router parsing and qBittorrent
+5.2.4 login. Observe a longer dry-run before enabling control; actual mode changes
+still require your confirmation.
 
 ## Project layout
 

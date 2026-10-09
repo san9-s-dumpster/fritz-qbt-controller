@@ -1,5 +1,7 @@
 """Authenticated Web API, state reconciliation, and guarded legacy toggling."""
 
+import re
+
 from .errors import AuthenticationError, HttpStatus, ProtocolError
 
 
@@ -19,8 +21,17 @@ class QBittorrent:
             "/api/v2/auth/login", method="POST", headers=self._headers,
             form={"username": self.username, "password": self._password},
         )
-        if result.strip() != b"Ok." or not self.http.has_cookie("SID"):
-            raise AuthenticationError("qBittorrent login rejected or missing SID cookie")
+        # Older Web APIs return Ok./SID; qBittorrent 5.2 uses an empty success
+        # response and QBT_SID_<server port>, including behind reverse proxies.
+        if result.strip() not in {b"Ok.", b""}:
+            raise AuthenticationError("qBittorrent login rejected")
+        has_session = any(
+            (cookie.name == "SID" or re.fullmatch(r"QBT_SID_[0-9]+", cookie.name))
+            and cookie.value and not cookie.is_expired()
+            for cookie in self.http.cookies
+        )
+        if not has_session:
+            raise AuthenticationError("qBittorrent login did not return a valid session cookie")
         self._authenticated = True
 
     def _request(self, path, *, method="GET", form=None):
