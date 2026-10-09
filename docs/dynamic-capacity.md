@@ -72,10 +72,28 @@ exact usable bandwidth or guarantee that node load remains below 80%.
 
 ## Recovery and failures
 
-Every changed capacity resets upload-counter history and policy recovery. A
-window measured using the previous capacity cannot immediately grant own-upload
-credit using the new denominator. This can delay increases when modulation
-changes frequently; reductions remain immediate.
+Changed capacity preserves upload-counter history, recent background peaks and
+the increase-recovery timer. The new estimate updates the budget immediately;
+a lower budget can still reduce the cap without waiting for a new utilization
+sample. Stepped control keeps its release wait while the eligible cap stays the
+same; its usual target-change and safety rules still apply.
+
+The router supplies no channel-measurement timestamp. On the first valid model
+and each capacity change, the controller records the end of the local channel
+request. Own-upload credit stays zero until the entire hypothesized utilization
+window starts at or after that observation. This includes older windows evaluated
+against a newer capacity estimate. Unchanged capacity observations do not move
+that boundary. With the default minute window and five-second polling phase,
+credit usually returns on the second new minute sample after a change.
+
+During that uncertainty, `qbt_window` still reports real measured traffic and
+logs say `own credit withheld (capacity changed)`. Valid own/window data can
+still satisfy the recovery and usage checks, with total utilization counted as
+background rather than subtracting our own share. Frequent changes therefore
+need not prevent increases within this more conservative budget. Missing own or
+counter data still blocks increases; changed capacity does not make invalid
+traffic measurements usable. Duplicate samples cannot raise the cap or release
+a hold; capacity-only updates do not discard otherwise valid safe readings.
 
 If the channel query/model is unavailable, the controller uses the smaller of
 the last model and the configured fallback for conservative reductions, blocks
@@ -151,10 +169,10 @@ SC-QAM channel has been at least 16-QAM for `[docsis].healthy_hold_seconds`
 (default 180). Renewed degradation, observation gaps or failed data reads restart
 the healthy hold. This hold runs alongside upload recovery; restoring the normal
 profile does not restart the upload-recovery timer again. Existing valid windows
-are retained when only the profile changes. An emergency, data failure or changed
-capacity discards them, so adaptive recovery may need extra time to collect a new
-usable window. `healthy_hold_seconds = 0` removes the modulation stabilization
-hold but does not remove the adaptive recovery checks.
+are retained when only the profile or valid capacity changes. A modulation
+emergency or data failure discards them, so adaptive recovery may need extra
+time to collect a new usable window. `healthy_hold_seconds = 0` removes the
+modulation stabilization hold but does not remove the adaptive recovery checks.
 
 The former `degraded_upload_kbps` key has been removed. Older configs must delete
 it and use the new profile keys above; config validation gives a migration error

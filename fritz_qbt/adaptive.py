@@ -68,7 +68,8 @@ class AdaptivePolicy:
         personal = self.settings.own_connection_mbps * 1_000_000 / 8 * self.settings.uplink_fraction
         return self._quantize(min(available, personal, 2_147_483_647))
 
-    def decide(self, sample, current, window, now, node_capacity_mbps=None, profile=None, *, startup=False):
+    def decide(self, sample, current, window, now, node_capacity_mbps=None, profile=None, *,
+               startup=False, credit_allowed=True):
         target = min(self.settings.target_percent, profile.target_percent) if profile else self.settings.target_percent
         ramp_kbps = min(self.settings.ramp_upload_kbps, profile.ramp_upload_kbps) if profile else self.settings.ramp_upload_kbps
         ramp_fraction = min(self.settings.ramp_headroom_fraction, profile.ramp_headroom_fraction) if profile else self.settings.ramp_headroom_fraction
@@ -77,24 +78,30 @@ class AdaptivePolicy:
         own = sample.own_upstream_percent
         usable = own is not None and window is not None
         bootstrap = startup and self.settings.startup_budget_fraction > 0
-        credit = min(own, window.bytes_per_second / node_bytes * 100) if usable and not bootstrap else 0
+        credit = min(own, window.bytes_per_second / node_bytes * 100) if usable and credit_allowed and not bootstrap else 0
+        credit_note = "; own credit withheld (capacity changed)" if usable and not credit_allowed and not bootstrap else ""
         background = sample.upstream_percent - credit
 
         if self._last_timestamp is not None and sample.timestamp <= self._last_timestamp:
-            self._safe_since = None
             background = max([background] + [value for _, value in self._background])
             budget = self._budget(background, node_bytes, target)
             if sample.upstream_percent >= self.tiers.emergency_at:
+                self._safe_since = None
                 emergency = cap_bytes(self.tiers.emergency_upload_kbps)
                 proposed = emergency if current == 0 else min(current, emergency)
                 self._last_proposed = proposed
-                return AdaptiveDecision(proposed, credit, background, emergency, "emergency total utilization")
+                return AdaptiveDecision(proposed, credit, background, emergency, "emergency total utilization" + credit_note)
             proposed = budget if current == 0 else min(current, budget)
             if sample.upstream_percent >= target and current > 0:
                 proposed = min(proposed, self._quantize(current * target / sample.upstream_percent))
+            if sample.upstream_percent >= target or not usable or current == 0 or proposed < current:
+                self._safe_since = None
+            # A capacity-only update may reduce, but cannot release a hold or
+            # erase safe readings. Gaps are checked at the next fresh sample.
             self._last_proposed = proposed
             return AdaptiveDecision(proposed, credit, background, budget,
-                                    "no new sample; reduction for updated profile/capacity" if proposed != current else "no new sample")
+                                    ("no new sample; reduction for updated profile/capacity" if proposed != current else "no new sample")
+                                    + credit_note)
         if self._last_timestamp is not None:
             if (sample.timestamp - self._last_timestamp > 1.5 * sample.sample_interval_seconds
                     or now <= self._last_now or now - self._last_now > 1.5 * sample.sample_interval_seconds):
@@ -153,4 +160,4 @@ class AdaptivePolicy:
                 else:
                     reason = "headroom smaller than cap step"
         self._last_proposed = proposed
-        return AdaptiveDecision(proposed, credit, background, budget, reason)
+        return AdaptiveDecision(proposed, credit, background, budget, reason + credit_note)

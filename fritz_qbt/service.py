@@ -45,6 +45,7 @@ class Controller:
         self._node_capacity = settings.tiers.node_capacity_mbps
         self._capacity_available = True
         self._capacity_changed = False
+        self._capacity_credit_after = None
         self._modulation_changed = False
         self.modulation_guard = ModulationGuard(settings.docsis.expected_upstream_channels)
         self.modulation_recovery = ModulationRecovery(settings.docsis.healthy_hold_seconds,
@@ -86,8 +87,13 @@ class Controller:
                         else min(self._node_capacity, self.settings.tiers.node_capacity_mbps))
             self._capacity_changed = capacity != self._node_capacity
             self._node_capacity = capacity
-            if self._capacity_changed or not self._capacity_available or not previous_available:
-                # Old traffic windows must not earn credit using a new denominator.
+            if self._capacity_available and (self._capacity_changed or not previous_available
+                                             or self._capacity_credit_after is None):
+                # The router supplies no channel timestamp. Only a complete
+                # window after this observation may earn credit at this capacity.
+                # Raw byte measurements and sustained safe readings remain valid.
+                self._capacity_credit_after = self.wall_clock()
+            if not self._capacity_available or not previous_available:
                 self._reset_upload_recovery()
         if self._channels is not None:
             details = ", ".join(
@@ -298,7 +304,8 @@ class Controller:
         window = self._upload_window(sample)
         startup = self._startup_pending and self._capacity_available and sample.timestamp != self.last_processed
         decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic(),
-                                               self._node_capacity, self._adaptive_profile(), startup=startup)
+                                               self._node_capacity, self._adaptive_profile(), startup=startup,
+                                               credit_allowed=self._own_credit_allowed(sample))
         if startup:
             self._startup_pending = False
         self._log_adaptive("SHADOW ONLY", sample, actual, window, decision)
@@ -308,6 +315,14 @@ class Controller:
             return None
         end = sample.timestamp + self.settings.adaptive.window_end_offset_seconds
         return self.upload_history.window(end - sample.sample_interval_seconds, end)
+
+    def _own_credit_allowed(self, sample):
+        if not self.settings.docsis.dynamic_capacity:
+            return True
+        start = (sample.timestamp + self.settings.adaptive.window_end_offset_seconds
+                 - sample.sample_interval_seconds)
+        return (self._capacity_available and self._capacity_credit_after is not None
+                and start >= self._capacity_credit_after)
 
     def _log_adaptive(self, label, sample, actual, window, decision):
         own = sample.own_upstream_percent
@@ -345,7 +360,8 @@ class Controller:
         previous = deepcopy(self.adaptive_policy)
         window = self._upload_window(sample)
         decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic(),
-                                               self._node_capacity, self._adaptive_profile(), startup=startup)
+                                               self._node_capacity, self._adaptive_profile(), startup=startup,
+                                               credit_allowed=self._own_credit_allowed(sample))
         if startup:
             self._startup_pending = False
         self._log_adaptive("ADAPTIVE", sample, actual, window, decision)
@@ -370,7 +386,8 @@ class Controller:
                 self._fresh_inputs(sample)
             checked = deepcopy(previous)
             latest = checked.decide(sample, observed, self._upload_window(sample), self.monotonic(),
-                                    self._node_capacity, self._adaptive_profile(), startup=startup)
+                                    self._node_capacity, self._adaptive_profile(), startup=startup,
+                                    credit_allowed=self._own_credit_allowed(sample))
             self.adaptive_policy = checked
             if (latest.upload_bytes != decision.upload_bytes or
                     not self._increase_allowed(sample, observed, latest.upload_bytes)):

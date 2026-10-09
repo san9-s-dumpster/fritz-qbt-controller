@@ -42,6 +42,16 @@ in the background estimate. A configured but unused upload cap earns no credit.
 Instantaneous qBittorrent speed also earns no credit. Missing or invalid own data,
 or an unavailable upload window, earns zero credit and prevents increases.
 
+Valid dynamic-capacity changes preserve the measured upload window and recovery
+history. Because the router does not timestamp channel observations, windows
+starting before the latest capacity change receive zero own-upload credit.
+Logs identify this as `own credit withheld (capacity changed)`, while continuing
+to show the measured `qbt_window`. With usable own/window data, recovery and
+usage checks can proceed against the conservative budget using total utilization
+as background. Credit returns after a complete window following the capacity
+observation. See [dynamic-capacity.md](dynamic-capacity.md#recovery-and-failures)
+for the boundary rule, failed observations and stepped behavior.
+
 At 80 Mbit/s, one percentage point corresponds to an estimated 100 KB/s. Assuming
 the full own share is accounted for by qBittorrent, with no higher recent
 background reading and before rounding, these are **budgets**, not immediate jumps:
@@ -130,6 +140,8 @@ not averaging-window semantics or the physical capacity estimate.
   own/window data. Missing data, an emergency, unexpected cap changes or observation
   gaps restart recovery. This timer is `[adaptive].recovery_seconds`; it is separate
   from `[tiers].release_seconds` and mode switching's `min_hold_seconds`.
+  A changed valid capacity estimate alone does not restart this wait; a newly
+  unsafe reading or necessary budget reduction still does.
 - An increase also requires measured upload at least 80% of the actual current cap.
   Recovery from the exact configured, quantized emergency cap is exempt from this
   usage check: throttled or idle upload must not lock the controller at its

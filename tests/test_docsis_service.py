@@ -87,15 +87,21 @@ class DynamicCapacityTests(unittest.TestCase):
         self.assertTrue(self.poll(0, stamp=stamp))
         self.assertLess(self.qbt.limit, first_limit)
 
-    def test_capacity_change_discards_windows_and_restarts_recovery(self):
-        self.assertTrue(self.poll())
-        self.clock.advance(60)
+    def test_capacity_change_preserves_measurements_and_policy_state(self):
+        self.controller._read_docsis()
         self.controller.upload_history.add(self.clock.wall - 10, self.clock.wall - 10, self.clock.mono - 10, 0)
         self.controller.upload_history.add(self.clock.wall - 5, self.clock.wall - 5, self.clock.mono - 5, 1000)
+        history = list(self.controller.upload_history.readings)
+        self.controller.adaptive_policy._safe_since = self.clock.mono
+        self.controller.adaptive_policy._background.append((self.clock.wall, 50))
+        self.controller.tier_policy._release_since = self.clock.mono
+        self.clock.advance(60)
         self.fritz.read_channels.return_value = parse_upstream_channels(channels(("16QAM",)))
-        self.assertTrue(self.poll())
-        self.assertIsNone(self.controller._upload_window(self.fritz.read_sample.return_value))
-        self.assertIsNone(self.controller.adaptive_policy._safe_since)
+        self.controller._read_docsis()
+        self.assertEqual(list(self.controller.upload_history.readings), history)
+        self.assertEqual(self.controller.adaptive_policy._safe_since, self.clock.mono - 60)
+        self.assertEqual(list(self.controller.adaptive_policy._background), [(self.clock.wall - 60, 50)])
+        self.assertEqual(self.controller.tier_policy._release_since, self.clock.mono - 60)
 
     def test_observation_age_is_checked_at_final_write(self):
         original = self.qbt.ensure_upload_limit
