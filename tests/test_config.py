@@ -1,0 +1,114 @@
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fritz_qbt.__main__ import instance_lock, main
+from fritz_qbt.config import load_config
+from fritz_qbt.errors import ConfigError, ControllerError
+from fritz_qbt.http import validate_url
+
+CONFIG = '''
+[fritzbox]
+url = "http://fritz.box"
+[qbittorrent]
+url = "http://localhost:8080/qbt"
+'''
+FAKE_ENV = {"FRITZ_USERNAME": "router-user", "FRITZ_PASSWORD": "test-router-secret",
+            "QBT_USERNAME": "qbt-user", "QBT_PASSWORD": "test-qbt-secret"}
+
+
+class ConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "config.toml"
+        self.env = patch.dict("os.environ", FAKE_ENV, clear=True)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def load(self, text=CONFIG):
+        self.path.write_text(text, encoding="utf-8")
+        return load_config(self.path)
+
+    def test_environment_credentials_and_defaults(self):
+        settings = self.load()
+        self.assertEqual(settings.fritzbox.username, "router-user")
+        self.assertEqual(settings.qbittorrent.password, "test-qbt-secret")
+        self.assertEqual(settings.enable_at, 60)
+        self.assertEqual(settings.disable_at, 45)
+        self.assertEqual(settings.min_hold_seconds, 180)
+        self.assertNotIn("test-qbt-secret", repr(settings))
+
+    def test_relative_password_file_and_preserved_whitespace(self):
+        (self.path.parent / "password.txt").write_text(" space & + secret \n", encoding="utf-8")
+        settings = self.load(CONFIG.replace('[fritzbox]', '[fritzbox]\npassword_file="password.txt"'))
+        self.assertEqual(settings.fritzbox.password, " space & + secret ")
+
+    def test_custom_thresholds_and_optional_zero_hold(self):
+        settings = self.load(CONFIG + '[control]\nenable_at=70\ndisable_at=30\nmin_hold_seconds=0\n')
+        self.assertEqual((settings.enable_at, settings.disable_at, settings.min_hold_seconds), (70, 30, 0))
+
+    def test_rejects_equal_or_reversed_hysteresis(self):
+        for low in (60, 70):
+            with self.subTest(low=low), self.assertRaises(ConfigError):
+                self.load(CONFIG + f'[control]\ndisable_at={low}\n')
+
+    def test_rejects_invalid_numbers(self):
+        for entry in ('poll_seconds=0', 'min_hold_seconds=-1', 'enable_at=101',
+                      'timeout_seconds=true', 'disable_at=nan', 'enable_at=inf',
+                      'poll_seconds="60"', 'error_backoff_max_seconds=30'):
+            with self.subTest(entry=entry), self.assertRaises(ConfigError):
+                self.load(CONFIG + '[control]\n' + entry)
+
+    def test_rejects_unknown_or_inline_secret_settings(self):
+        for extra in ('[control]\nenbale_at=60', '[unexpected]\n', 'password="secret"'):
+            text = CONFIG + extra if not extra.startswith('password') else CONFIG.replace(
+                '[fritzbox]', '[fritzbox]\n' + extra,
+            )
+            with self.subTest(extra=extra), self.assertRaises(ConfigError):
+                self.load(text)
+
+    def test_rejects_multiple_credential_sources(self):
+        for extra in ('password_env="FRITZ_PASSWORD"\npassword_file="anything"',
+                      'username="person"\nusername_env="FRITZ_USERNAME"'):
+            with self.subTest(extra=extra), self.assertRaises(ConfigError):
+                self.load(CONFIG.replace('[fritzbox]', '[fritzbox]\n' + extra))
+
+    def test_missing_credentials_fail_without_leaking_environment(self):
+        with patch.dict("os.environ", {}, clear=True), self.assertRaises(ConfigError) as exc:
+            self.load()
+        self.assertNotIn("test-router-secret", str(exc.exception))
+
+    def test_bad_toml_does_not_log_input(self):
+        with self.assertRaises(ConfigError) as exc:
+            self.load('password = "test-qbt-secret')
+        self.assertNotIn("test-qbt-secret", str(exc.exception))
+
+    def test_bad_table_shape_fails_cleanly(self):
+        with self.assertRaises(ConfigError):
+            self.load('control=12\n' + CONFIG)
+
+    def test_url_validation(self):
+        for url in ("http://host", "https://host:443/qbt/", "http://[::1]:8080"):
+            self.assertEqual(validate_url(url), url.rstrip("/"))
+        for url in ("ftp://host", "http://", "http://user:secret@host", "http://@host",
+                    "http://host?q=secret", "http://host#fragment", "http://host:99999", "http://host:0",
+                    "http://host/\n", "http://bad host"):
+            with self.subTest(url=url), self.assertRaises(ConfigError):
+                validate_url(url)
+
+    def test_check_config_does_not_create_network_client(self):
+        self.load()
+        with patch("fritz_qbt.__main__.HttpClient") as http, patch("fritz_qbt.__main__.logging.basicConfig"):
+            self.assertEqual(main(["--config", str(self.path), "--check-config"]), 0)
+        http.assert_not_called()
+
+    def test_only_one_controller_per_user(self):
+        with patch.dict("os.environ", {"XDG_RUNTIME_DIR": self.temp.name}):
+            with instance_lock():
+                with self.assertRaises(ControllerError):
+                    with instance_lock():
+                        self.fail("second instance acquired the lock")
+            with instance_lock():
+                pass

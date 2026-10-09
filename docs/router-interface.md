@@ -1,0 +1,76 @@
+# Router interface inspection
+
+Inspected DOCSight **main** on 2026-10-09, directly from these source files:
+
+- [app/fritzbox.py](https://github.com/itsDNNS/docsight/blob/main/app/fritzbox.py)
+- [app/collectors/segment_utilization.py](https://github.com/itsDNNS/docsight/blob/main/app/collectors/segment_utilization.py)
+
+This is source-level confirmation, not verification against this user's router.
+Links track main; no specific commit or installed DOCSight version is claimed.
+
+DOCSight requests `login_sid.lua?version=2&username=…`, handles a `2$` challenge
+with two rounds of PBKDF2-HMAC-SHA256, and falls back to MD5 over UTF-16LE.
+It submits a challenge response and rejects the all-zero SID. Its collector
+logs in on each 300-second poll, then requests `/api/v0/monitor/segment/0`
+with `Authorization: AVM-SID <sid>`.
+
+The collector reads `data` entries with `type` equal to `own` and `total`.
+Their `upstream` and `downstream` arrays contain percentages or nulls.
+Arrays run oldest to newest. `lastSampleTime` is interpreted as Unix seconds;
+`sampleInterval` is milliseconds (DOCSight defaults it to 60000). For index i
+in an N-element array, it derives:
+
+```text
+timestamp_seconds = lastSampleTime - (N - 1 - i) * sampleInterval / 1000
+```
+
+For this controller, only `total.upstream` affects decisions. Timing fields are
+required; the last non-null upstream sample retains its own derived timestamp.
+
+## Independent authentication reference
+
+[AVM's Session-ID technical note](https://fritz.support/resources/HTTP_Session-ID_DE.pdf)
+documents POST login, `BlockTime` in seconds, invalid zero SIDs, session reuse,
+and the legacy replacement of password characters above Unicode 255 with `.`.
+This controller follows those rules, submits the response in a POST body,
+caches its SID, and renews once on a 401/403. It never logs SIDs, challenge
+responses, passwords, raw XML/JSON, cookies, or full HTTP errors.
+
+The endpoint belongs to the web interface. AVM gives no compatibility guarantee
+for that interface. Firmware/provider variants still need a local dry-run check.
+
+## Synthetic shape example
+
+This example is constructed from the collector's expected schema, **not captured
+from a router**. The timestamps are fixed for reproducible tests; this data is stale
+when replayed outside its example time.
+
+```json
+{
+  "lastSampleTime": 1791547200,
+  "sampleInterval": 60000,
+  "data": [
+    {"type": "own", "downstream": [2, 2, 2], "upstream": [1, 1, 1]},
+    {"type": "total", "downstream": [20, 20, 20], "upstream": [61, 62, null]}
+  ]
+}
+```
+
+Selected utilization: 62%; selected timestamp: 1791547140, **60 seconds before**
+`lastSampleTime`. A low or high value is usable only if that selected timestamp
+passes freshness checks. There is no rescaling from 0–1 or 0–255.
+
+## qBittorrent interface
+
+[Official Web API documentation](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29)
+specifies POST `/api/v2/auth/login`, the SID session cookie, a matching Referer,
+GET `/api/v2/transfer/speedLimitsMode` (0/1), and POST
+`/api/v2/transfer/toggleSpeedLimitsMode`.
+[Current source](https://github.com/qbittorrent/qBittorrent/blob/master/src/webui/api/transfercontroller.cpp)
+also implements POST `setSpeedLimitsMode` with `mode=0` or `mode=1`. The controller
+tries that explicit setter; on 404/405 it re-reads and uses the older toggle.
+Both paths read the resulting mode for verification. Network errors do not cause
+an immediate mutation retry. The next poll first reads the current mode.
+
+Authentication and mode changes were tested against simulated servers only.
+No live router or qBittorrent settings were accessed during development.

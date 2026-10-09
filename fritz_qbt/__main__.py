@@ -1,0 +1,79 @@
+"""CLI defaults to authenticated read-only dry-run; --apply explicitly enables writes."""
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import logging
+import os
+from pathlib import Path
+import signal
+import threading
+
+from .config import load_config
+from .errors import ControllerError
+from .fritzbox import FritzBox
+from .http import HttpClient
+from .qbittorrent import QBittorrent
+from .service import Controller
+
+
+@contextmanager
+def instance_lock():
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+    path = runtime / f"fritz-qbt-{os.getuid()}.lock"
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError:
+        raise ControllerError("Cannot open service instance lock") from None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ControllerError("Another controller instance is already running") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="FRITZ!Box upstream → qBittorrent speed-mode service")
+    parser.add_argument("--config", type=Path, default=Path("config.toml"))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Read/authenticate and simulate mode changes (default)")
+    mode.add_argument("--apply", action="store_true", help="Permit actual qBittorrent mode changes")
+    parser.add_argument("--once", action="store_true", help="Poll once; exit 1 on connection/data failure")
+    parser.add_argument("--check-config", action="store_true", help="Validate config and credential availability without network")
+    parser.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"], default="INFO")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=args.log_level, format="%(asctime)s %(levelname)s %(message)s")
+    log = logging.getLogger("fritz_qbt")
+    try:
+        settings = load_config(args.config.expanduser())
+        if args.check_config:
+            log.info("Configuration and credential sources are valid; no network requests made")
+            return 0
+        dry_run = not args.apply
+        fritz = FritzBox(HttpClient(settings.fritzbox.url, settings.timeout_seconds, settings.fritzbox.ca_file),
+                         settings.fritzbox.username, settings.fritzbox.password)
+        qbt = QBittorrent(HttpClient(settings.qbittorrent.url, settings.timeout_seconds, settings.qbittorrent.ca_file),
+                          settings.qbittorrent.username, settings.qbittorrent.password)
+        controller = Controller(settings, fritz, qbt, dry_run=dry_run)
+        stop = threading.Event()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, lambda *_: stop.set())
+        with instance_lock():
+            log.info("Starting %s; poll=%.0fs enable>=%.1f%% restore<=%.1f%% hold=%.0fs",
+                     "DRY-RUN" if dry_run else "LIVE CONTROL", settings.poll_seconds,
+                     settings.enable_at, settings.disable_at, settings.min_hold_seconds)
+            if args.once:
+                return 0 if controller.poll_once() else 1
+            controller.run(stop)
+            log.info("Stopped; qBittorrent mode left as observed")
+    except ControllerError as exc:
+        log.error("%s", exc)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,162 @@
+import json
+import unittest
+from unittest.mock import Mock
+
+from fritz_qbt.errors import AuthenticationError, HttpStatus, LoginBlocked, ProtocolError
+from fritz_qbt.fritzbox import FritzBox, SEGMENT_PATH, challenge_response, parse_segment
+
+
+def segment(values=None, *, last=1791547200, interval=60000):
+    values = [61, 62, 63] if values is None else values
+    return {
+        "lastSampleTime": last,
+        "sampleInterval": interval,
+        "data": [
+            {"type": "own", "upstream": [1] * len(values), "downstream": [2] * len(values)},
+            {"type": "total", "upstream": values, "downstream": [20] * len(values)},
+        ],
+    }
+
+
+def session(sid="0000000000000000", challenge="2$10000$5A1711$2000$5A1722", block=0):
+    return (f"<SessionInfo><SID>{sid}</SID><Challenge>{challenge}</Challenge>"
+            f"<BlockTime>{block}</BlockTime></SessionInfo>").encode()
+
+
+class SegmentTests(unittest.TestCase):
+    def test_reads_total_upstream_percent_without_scaling(self):
+        sample = parse_segment(segment([5, 60, 45]))
+        self.assertEqual(sample.upstream_percent, 45)
+        self.assertEqual(sample.timestamp, 1791547200)
+
+    def test_trailing_null_uses_matching_older_timestamp(self):
+        sample = parse_segment(segment([90, None, None]))
+        self.assertEqual(sample.upstream_percent, 90)
+        self.assertEqual(sample.timestamp, 1791547080)
+
+    def test_fractional_millisecond_interval(self):
+        sample = parse_segment(segment([61, None], interval=1500))
+        self.assertEqual(sample.timestamp, 1791547198.5)
+
+    def test_zero_is_a_valid_reading(self):
+        self.assertEqual(parse_segment(segment([None, 0])).upstream_percent, 0)
+
+    def test_rejects_all_null(self):
+        with self.assertRaises(ProtocolError):
+            parse_segment(segment([None, None]))
+
+    def test_rejects_malformed_or_out_of_range_latest_value(self):
+        for value in (True, "60", -1, 101, float("nan"), float("inf"), {}, []):
+            with self.subTest(value=value), self.assertRaises(ProtocolError):
+                parse_segment(segment([50, value]))
+
+    def test_rejects_ambiguous_total_series(self):
+        body = segment()
+        body["data"].append(body["data"][1])
+        with self.assertRaises(ProtocolError):
+            parse_segment(body)
+
+    def test_rejects_absent_timing_fields(self):
+        for key in ("lastSampleTime", "sampleInterval"):
+            body = segment()
+            del body[key]
+            with self.subTest(key=key), self.assertRaises(ProtocolError):
+                parse_segment(body)
+
+    def test_rejects_invalid_timing(self):
+        for key in ("lastSampleTime", "sampleInterval"):
+            for value in (0, -1, True, None, "60000", float("nan")):
+                body = segment()
+                body[key] = value
+                with self.subTest(key=key, value=value), self.assertRaises(ProtocolError):
+                    parse_segment(body)
+
+    def test_rejects_mismatched_series_lengths(self):
+        body = segment()
+        body["data"][1]["downstream"].pop()
+        with self.assertRaises(ProtocolError):
+            parse_segment(body)
+
+    def test_requires_total_series_and_object_shape(self):
+        for body in ([], None, {}, {"data": {}}, {**segment(), "data": []}):
+            with self.subTest(body=body), self.assertRaises(ProtocolError):
+                parse_segment(body)
+
+
+class AuthTests(unittest.TestCase):
+    def test_pbkdf2_against_official_avm_vector(self):
+        self.assertEqual(
+            challenge_response("2$10000$5A1711$2000$5A1722", "1example!"),
+            "5A1722$1798a1672bca7c6463d6b245f82b53703b0f50813401b03e4045a5861e689adb",
+        )
+
+    def test_legacy_against_official_avm_vector(self):
+        self.assertEqual(challenge_response("1234567z", "äbc"),
+                         "1234567z-9e224a41eeefa284df7bb0f26c2913e2")
+
+    def test_legacy_unicode_above_255_uses_dot(self):
+        self.assertEqual(challenge_response("12345678", "a€☀"),
+                         challenge_response("12345678", "a.."))
+
+    def test_rejects_malformed_challenges(self):
+        for value in ("", "2$1$a$2$b", "2$0$aa$1$bb", "2$10000001$aa$1$bb", "2$1$$1$bb"):
+            with self.subTest(value=value), self.assertRaises(ProtocolError):
+                challenge_response(value, "secret")
+
+    def test_login_post_and_authorization_and_sid_reuse(self):
+        http = Mock()
+        http.request.side_effect = [session(), session("0123456789abcdef"),
+                                    json.dumps(segment()).encode(), json.dumps(segment()).encode()]
+        client = FritzBox(http, "user & name", "1example!")
+        client.read_sample()
+        client.read_sample()
+        self.assertEqual(http.request.call_count, 4)
+        post = http.request.call_args_list[1]
+        self.assertEqual(post.kwargs["method"], "POST")
+        self.assertEqual(post.kwargs["query"], {"version": 2})
+        self.assertEqual(post.kwargs["form"]["username"], "user & name")
+        self.assertNotIn("password", post.kwargs["form"])
+        http.request.assert_called_with(SEGMENT_PATH, headers={"Authorization": "AVM-SID 0123456789abcdef"})
+
+    def test_blocktime_defers_login_without_blocking_or_resubmitting(self):
+        http = Mock()
+        http.request.return_value = session(block=200)
+        client = FritzBox(http, "user", "secret", monotonic=lambda: 100)
+        for _ in range(2):
+            with self.assertRaises(LoginBlocked) as raised:
+                client.login()
+            self.assertEqual(raised.exception.seconds, 200)
+        self.assertEqual(http.request.call_count, 1)
+
+    def test_invalid_or_zero_sid_fails(self):
+        for sid in ("0000000000000000", "", "garbage"):
+            http = Mock()
+            http.request.side_effect = [session(), session(sid)]
+            with self.subTest(sid=sid), self.assertRaises(AuthenticationError):
+                FritzBox(http, "user", "secret").login()
+
+    def test_expired_sid_renews_once(self):
+        http = Mock()
+        http.request.side_effect = [HttpStatus(403), session(), session("abcdef0123456789"),
+                                    json.dumps(segment()).encode()]
+        client = FritzBox(http, "user", "secret")
+        client._sid = "0123456789abcdef"
+        self.assertEqual(client.read_sample().upstream_percent, 63)
+        self.assertEqual(http.request.call_count, 4)
+
+    def test_repeated_access_denial_does_not_loop(self):
+        http = Mock()
+        http.request.side_effect = [HttpStatus(401), session(), session("abcdef0123456789"), HttpStatus(401)]
+        client = FritzBox(http, "user", "secret")
+        client._sid = "0123456789abcdef"
+        with self.assertRaises(AuthenticationError):
+            client.read_sample()
+        self.assertIsNone(client._sid)
+        self.assertEqual(http.request.call_count, 4)
+
+    def test_invalid_xml_and_json_rejected(self):
+        for raw in (b"<html/>", b"broken"):
+            http = Mock()
+            http.request.return_value = raw
+            with self.subTest(raw=raw), self.assertRaises(ProtocolError):
+                FritzBox(http, "user", "secret").login()

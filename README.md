@@ -1,0 +1,195 @@
+# FRITZ!Box upstream → qBittorrent speed-mode controller
+
+A small Python service for Arch Linux. It reads cable **total upstream segment
+utilization** from the router and switches between qBittorrent's existing normal
+and alternative speed limits. Requires Python 3.11+; no runtime dependencies.
+
+The initial implementation is complete and tested with mocks and local fake HTTP
+servers. It has **not been verified on your FRITZ!Box or running qBittorrent**.
+The included systemd unit defaults to dry-run and has not been installed or started.
+
+Validation on 2026-10-09: **85 tests passed**, including authenticated local HTTP
+integration tests for explicit setting and legacy toggling. The systemd user unit
+passed `systemd-analyze --user verify`. A local `.venv` was created with access to
+the system's build tools; the project was installed there in editable mode without
+downloading dependencies, and its command-line entry point was checked. No global
+Python packages were changed. Use `.venv/bin/fritz-qbt-controller` if preferred.
+
+## Behavior
+
+| Setting | Default |
+| --- | --- |
+| Poll cadence | Approximately 60 seconds |
+| Enable alternative limits | Total upstream ≥60% |
+| Restore normal limits | Total upstream ≤45% |
+| Between thresholds | Preserve the current mode |
+| Minimum alternative hold | 180 seconds; set to 0 to disable |
+| Maximum sample age | 150 seconds |
+| Future clock tolerance | 10 seconds |
+| HTTP timeout | 10 seconds per request |
+| Failure retry spacing | 60, 120, 240, then 300 seconds |
+
+The hold starts after a verified activation, or when an already active mode is
+first observed after startup. It uses monotonic time and is not extended by each
+high reading. Startup/restart in alternative mode conservatively starts a full
+hold. Policy state is kept in memory; every live poll reads qBittorrent's mode.
+
+Only a **new, fresh** upstream sample can change the mode. Trailing nulls retain
+the timestamp of the last non-null value. Duplicate, backwards, future, missing,
+malformed or stale samples cannot trigger a change. Router/data errors preserve
+the current mode, including an already active alternative mode. qBittorrent
+errors stop further commands in that poll; if a command was applied but its
+response was lost, the next poll reconciles the observed mode before writing.
+Freshness is checked again immediately before writes.
+
+Commands are sent only when the desired mode differs from the latest observed
+mode, and the result is read back. SIGINT/SIGTERM or service shutdown leaves the
+mode in place. A per-user lock prevents duplicate controller instances.
+
+Dry-run authenticates and reads both services. It simulates transitions and holds
+from the initial observed mode, logs `would set …`, and sends **no mode-changing
+requests**. Subsequent manual changes are reported as actual mode while the
+dry-run policy continues its simulated trajectory. `--apply` is the explicit
+opt-in for writes; omitting it always means dry-run.
+
+## Source inspection
+
+See [router-interface.md](docs/router-interface.md) for inspected DOCSight code,
+the JSON schema and timestamp formula, AVM authentication references, and the
+qBittorrent API compatibility strategy. The private router endpoint is confirmed
+from DOCSight source; local firmware compatibility remains to be checked.
+
+## Start locally in dry-run
+
+Run these commands from this project directory. No installation is needed:
+
+```sh
+python -m unittest discover -v
+cp config.example.toml config.toml
+mkdir -m 700 secrets
+install -m 600 /dev/null secrets/fritz-password
+install -m 600 /dev/null secrets/qbt-password
+```
+
+Edit `config.toml` with your actual router URL, FRITZ!Box username, qBittorrent
+WebUI URL and WebUI username. Enter each password into its corresponding local
+password file using your editor. Do not post credentials in chat. A single final
+newline is ignored; other whitespace is preserved. The account must have access
+to the router's cable statistics. Enable authenticated qBittorrent WebUI access
+yourself if it is not already enabled.
+
+The example URLs are placeholders, not discovered local addresses. Password-file
+paths resolve relative to the config file. Alternatively use `password_env` and
+`username_env` settings; the default environment names are `FRITZ_USERNAME`,
+`FRITZ_PASSWORD`, `QBT_USERNAME`, and `QBT_PASSWORD`. Choose one source per field.
+TOML password values are deliberately unsupported. `config.toml`, `secrets/`,
+`.env` and `*.env` are ignored by Git; store other private config as `*.local.toml`.
+Keep secret files mode 600 and their directory mode 700.
+
+```sh
+# Local validation only; no router/qBittorrent requests:
+python -m fritz_qbt --config config.toml --check-config
+# One authenticated read-only poll:
+python -m fritz_qbt --config config.toml --dry-run --once
+# Continuous read-only observation:
+python -m fritz_qbt --config config.toml --dry-run
+```
+
+Logs show UTC sample timestamps, sample age, upstream percentage, observed mode
+and the decision reason. Log-line timestamps use the machine's local timezone.
+All output goes to stderr (or the journal under systemd). Exit codes: 0 success,
+1 failed one-shot poll, 2 configuration/startup problem. Continuous polling logs
+errors and recovers with bounded backoff, honoring a longer AVM login `BlockTime`.
+
+After a successful dry-run and **your confirmation to activate control**, use:
+
+```sh
+python -m fritz_qbt --config config.toml --apply
+```
+
+The service never changes the numeric speed limits. Choose suitable normal and
+alternative limits in qBittorrent yourself; the alternative mode affects both
+upload and download according to those settings. Keep the built-in alternative
+speed scheduler and other mode controllers inactive while using this service.
+They can race with a legacy toggle, which has no atomic compare-and-set API.
+Manual changes may be overridden on the next new sample outside the hysteresis
+band. No scheduler, limit, authentication or torrent preferences are modified.
+
+## Optional systemd user service for Arch
+
+The template expects code at `~/.local/share/fritz-qbt-controller` and configuration
+at `~/.config/fritz-qbt-controller/config.toml`. Copying is optional; no files
+outside the development workspace have been created by this task.
+
+To prepare that layout later, from the project directory:
+
+```sh
+install -d "$HOME/.local/share/fritz-qbt-controller"
+cp -r fritz_qbt "$HOME/.local/share/fritz-qbt-controller/"
+install -d -m 700 "$HOME/.config/fritz-qbt-controller/secrets"
+install -m 600 config.toml "$HOME/.config/fritz-qbt-controller/config.toml"
+install -m 600 secrets/fritz-password "$HOME/.config/fritz-qbt-controller/secrets/fritz-password"
+install -m 600 secrets/qbt-password "$HOME/.config/fritz-qbt-controller/secrets/qbt-password"
+install -d "$HOME/.config/systemd/user"
+install -m 644 systemd/fritz-qbt-controller.service "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now fritz-qbt-controller.service
+journalctl --user -u fritz-qbt-controller.service -f
+```
+
+This starts **dry-run**. If you use additional CA files, copy them and adjust
+paths too. For optional environment credentials, create a mode-600
+`~/.config/fritz-qbt-controller/secrets.env` using systemd EnvironmentFile syntax,
+and configure the matching `*_env` settings instead of password files. Secrets
+must not be pasted into the unit or command line.
+
+After local verification and confirmation, replace `--dry-run` in the installed
+unit with `--apply`, reload the user manager and restart the unit. To stop:
+
+```sh
+systemctl --user disable --now fritz-qbt-controller.service
+```
+
+User services normally follow the user session. Running after logout requires
+lingering, which is an optional system setting to enable deliberately. Nothing
+in this project enables lingering or installs/starts a service automatically.
+After updating source, repeat the code copy and restart the unit.
+
+## Limits and next validation
+
+This measures the **shared cable segment**, not only your own upload. Router
+figures are estimates. A minute-sampled source and minute polling cannot detect
+sub-minute crossings; normal detection may take a sampling interval plus a poll
+interval, and longer during errors. Only the newest usable value is evaluated;
+missed history is not replayed as mode changes. Keep router and host clocks synced.
+
+HTTP on a trusted LAN sends qBittorrent credentials and cookies without encryption.
+Use verified HTTPS where available; optional `ca_file` supports your own CA.
+TLS verification stays enabled. Redirects and environment HTTP proxies are
+disabled to keep credentials at the configured endpoint. Configure the final
+URL directly, including a reverse-proxy base path when needed.
+
+Development used Arch, Python 3.14.7 and systemd 262. No packages were installed
+globally. Tests use synthetic data and simulated services only. Next validate
+your router's response and sample ages with `--dry-run --once`, then observe a
+longer dry-run before enabling control. Credentials and confirmation are needed
+for that live step, not for the completed offline implementation.
+
+## Project layout
+
+```text
+fritz_qbt/config.py       validated config and secret sources
+fritz_qbt/http.py         cookie sessions, timeouts and verified TLS
+fritz_qbt/fritzbox.py     AVM login and segment sample parsing
+fritz_qbt/qbittorrent.py  authenticated mode reads and guarded changes
+fritz_qbt/policy.py       hysteresis and minimum hold
+fritz_qbt/service.py      polling, freshness, simulation and recovery
+fritz_qbt/__main__.py     safe CLI and single-instance lock
+tests/                   offline unit and local HTTP integration tests
+systemd/                 dry-run user-service template
+docs/                    router/API findings
+```
+
+Optional packaging: `python -m pip install --no-deps .` in a virtual environment
+provides the `fritz-qbt-controller` command. Running `python -m fritz_qbt` from
+the checkout avoids build tools and network package installation entirely.

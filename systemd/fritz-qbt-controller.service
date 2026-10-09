@@ -1,0 +1,23 @@
+[Unit]
+Description=qBittorrent speed mode from FRITZ!Box upstream segment utilization
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/fritz-qbt-controller
+ExecStart=/usr/bin/python -m fritz_qbt --config %h/.config/fritz-qbt-controller/config.toml --dry-run
+Environment=PYTHONUNBUFFERED=1
+Environment=XDG_RUNTIME_DIR=%t
+# Optional if using password_env/username_env instead of password files:
+EnvironmentFile=-%h/.config/fritz-qbt-controller/secrets.env
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=2
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=default.target

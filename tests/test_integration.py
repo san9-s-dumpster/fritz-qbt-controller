@@ -1,0 +1,226 @@
+"""Real HTTP on ephemeral loopback servers; never contacts the user's services."""
+
+from contextlib import contextmanager
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+from urllib.error import URLError
+from urllib.parse import parse_qs, urlsplit
+
+from fritz_qbt.__main__ import main
+from fritz_qbt.config import Endpoint, Settings
+from fritz_qbt.errors import HttpStatus, ProtocolError, TransportError
+from fritz_qbt.fritzbox import FritzBox
+from fritz_qbt.http import HttpClient, parse_json
+from fritz_qbt.qbittorrent import QBittorrent
+from fritz_qbt.service import Controller
+from tests.test_fritzbox import segment, session
+from tests.test_service import Clock
+
+
+@contextmanager
+def fake_server():
+    state = Mock()
+    state.mode = False
+    state.supports_set = True
+    state.sample = segment([80])
+    state.events = []
+    state.changes = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, code, body=b"", headers=None):
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self.handle_request("GET")
+
+        def do_POST(self):
+            self.handle_request("POST")
+
+        def handle_request(self, method):
+            parts = urlsplit(self.path)
+            path = parts.path
+            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            form = parse_qs(raw.decode())
+            state.events.append((method, path))
+            if path == "/redirect":
+                self.respond(302, headers={"Location": "/should-never-be-called"})
+                return
+            if path == "/router/login_sid.lua":
+                if parse_qs(parts.query).get("version") != ["2"]:
+                    self.respond(400)
+                elif method == "GET":
+                    self.respond(200, session())
+                elif form == {"username": ["router & user"], "response": [
+                    "5A1722$1798a1672bca7c6463d6b245f82b53703b0f50813401b03e4045a5861e689adb"]}:
+                    self.respond(200, session("0123456789abcdef"))
+                else:
+                    self.respond(200, session())
+                return
+            if path == "/router/api/v0/monitor/segment/0":
+                if self.headers.get("Authorization") != "AVM-SID 0123456789abcdef":
+                    self.respond(403)
+                else:
+                    self.respond(200, json.dumps(state.sample).encode())
+                return
+            if path == "/qbt/api/v2/auth/login":
+                if form == {"username": ["admin & user"], "password": ["test secret & +"]}:
+                    self.respond(200, b"Ok.", {"Set-Cookie": "SID=fake-session; Path=/qbt; HttpOnly"})
+                else:
+                    self.respond(200, b"Fails.")
+                return
+            if path.startswith("/qbt/api/"):
+                if "SID=fake-session" not in self.headers.get("Cookie", ""):
+                    self.respond(403)
+                    return
+                if self.headers.get("Referer") != state.base_url + "/qbt/":
+                    self.respond(403)
+                    return
+                if path.endswith("/speedLimitsMode") and method == "GET":
+                    self.respond(200, b"1" if state.mode else b"0")
+                    return
+                if path.endswith("/setSpeedLimitsMode") and method == "POST":
+                    if not state.supports_set:
+                        self.respond(404)
+                        return
+                    state.mode = form.get("mode") == ["1"]
+                    state.changes.append(state.mode)
+                    self.respond(200)
+                    return
+                if path.endswith("/toggleSpeedLimitsMode") and method == "POST":
+                    state.mode = not state.mode
+                    state.changes.append(state.mode)
+                    self.respond(200)
+                    return
+            self.respond(404)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    state.base_url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def clients(state):
+    fritz_endpoint = Endpoint(state.base_url + "/router", "router & user", "1example!")
+    qbt_endpoint = Endpoint(state.base_url + "/qbt", "admin & user", "test secret & +")
+    fritz = FritzBox(HttpClient(fritz_endpoint.url), fritz_endpoint.username, fritz_endpoint.password)
+    qbt = QBittorrent(HttpClient(qbt_endpoint.url), qbt_endpoint.username, qbt_endpoint.password)
+    return Settings(fritz_endpoint, qbt_endpoint), fritz, qbt
+
+
+class IntegrationTests(unittest.TestCase):
+    def test_real_http_login_cookies_hysteresis_and_hold(self):
+        for supports_set in (True, False):
+            with self.subTest(supports_set=supports_set), fake_server() as state:
+                state.supports_set = supports_set
+                settings, fritz, qbt = clients(state)
+                clock = Clock()
+                controller = Controller(settings, fritz, qbt, dry_run=False,
+                                        wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+                self.assertTrue(controller.poll_once())
+                self.assertTrue(state.mode)
+                clock.advance(60)
+                state.sample = segment([45], last=clock.wall)
+                self.assertTrue(controller.poll_once())
+                self.assertTrue(state.mode)
+                clock.advance(120)
+                state.sample = segment([45], last=clock.wall)
+                self.assertTrue(controller.poll_once())
+                self.assertFalse(state.mode)
+                self.assertEqual(state.changes, [True, False])
+                self.assertEqual(state.events.count(("POST", "/qbt/api/v2/auth/login")), 1)
+                self.assertEqual(state.events.count(("POST", "/router/login_sid.lua")), 1)
+
+    def test_real_http_dry_run_has_no_mode_mutations(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state)
+            clock = Clock()
+            controller = Controller(settings, fritz, qbt,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            with self.assertLogs("fritz_qbt", level="INFO") as logs:
+                self.assertTrue(controller.poll_once())
+            self.assertFalse(state.mode)
+            self.assertEqual(state.changes, [])
+            self.assertIn("DRY-RUN: would set alternative", "\n".join(logs.output))
+            for secret in ("1example!", "fake-session", "0123456789abcdef", "test secret & +"):
+                self.assertNotIn(secret, "\n".join(logs.output))
+
+    def test_real_http_ignores_environment_proxies(self):
+        with fake_server() as state, patch.dict("os.environ", {
+            "http_proxy": "http://127.0.0.1:1", "HTTP_PROXY": "http://127.0.0.1:1", "no_proxy": "",
+        }):
+            _, fritz, _ = clients(state)
+            self.assertEqual(fritz.read_sample().upstream_percent, 80)
+
+    def test_redirect_is_refused(self):
+        with fake_server() as state:
+            http = HttpClient(state.base_url)
+            with self.assertRaises(HttpStatus) as exc:
+                http.request("/redirect")
+            self.assertEqual(exc.exception.status, 302)
+            self.assertEqual(state.events, [("GET", "/redirect")])
+
+    def test_cli_once_defaults_to_dry_run_and_bad_data_returns_one(self):
+        with fake_server() as state, tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                f'[fritzbox]\nurl="{state.base_url}/router"\nusername="router & user"\n'
+                'password_env="TEST_FRITZ_PASSWORD"\n'
+                f'[qbittorrent]\nurl="{state.base_url}/qbt"\nusername="admin & user"\n'
+                'password_env="TEST_QBT_PASSWORD"\n', encoding="utf-8",
+            )
+            state.sample = segment([80], last=time.time())
+            with patch.dict("os.environ", {"TEST_FRITZ_PASSWORD": "1example!",
+                                           "TEST_QBT_PASSWORD": "test secret & +", "XDG_RUNTIME_DIR": tmp}), \
+                 patch("fritz_qbt.__main__.signal.signal"), patch("fritz_qbt.__main__.logging.basicConfig"):
+                self.assertEqual(main(["--config", str(path), "--once"]), 0)
+                self.assertEqual(state.changes, [])
+                state.sample = segment([80], last=1)
+                with self.assertLogs("fritz_qbt", level="WARNING"):
+                    self.assertEqual(main(["--config", str(path), "--once"]), 1)
+
+
+class TransportTests(unittest.TestCase):
+    def test_exception_messages_do_not_expose_urls_or_secrets(self):
+        http = HttpClient("http://localhost")
+        http.opener = Mock()
+        http.opener.open.side_effect = URLError("http://localhost/?sid=secret-session password=secret")
+        with self.assertRaises(TransportError) as exc:
+            http.request("/test")
+        self.assertNotIn("secret", str(exc.exception))
+        self.assertNotIn("localhost", str(exc.exception))
+
+    def test_response_size_limit(self):
+        http = HttpClient("http://localhost")
+        http.opener = MagicMock()
+        http.opener.open.return_value.__enter__.return_value.read.return_value = b"too long"
+        with patch("fritz_qbt.http.MAX_BODY", 1), self.assertRaises(ProtocolError):
+            http.request("/test")
+
+    def test_invalid_json(self):
+        for raw in (b"bad json", b"\xff"):
+            with self.subTest(raw=raw[:12]), self.assertRaises(ProtocolError):
+                parse_json(raw)
+
+    def test_json_decoder_recursion_error_is_sanitized(self):
+        with patch("fritz_qbt.http.json.loads", side_effect=RecursionError), self.assertRaises(ProtocolError):
+            parse_json(b"{}")

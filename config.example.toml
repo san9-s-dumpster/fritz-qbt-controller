@@ -1,0 +1,26 @@
+# Copy to config.toml (Git ignores it) and fill in your own endpoint/user details.
+# Password paths are relative to THIS configuration file, not the working directory.
+[fritzbox]
+url = "http://fritz.box"
+username = "CHANGE_ME"
+password_file = "secrets/fritz-password"
+# Alternative: remove password_file and set password_env = "FRITZ_PASSWORD".
+# Alternative username source: remove username and set username_env = "FRITZ_USERNAME".
+# For HTTPS with your own certificate authority:
+# ca_file = "secrets/router-ca.pem"
+
+[qbittorrent]
+url = "http://localhost:8080"
+username = "CHANGE_ME"
+password_file = "secrets/qbt-password"
+# Alternative: remove password_file and set password_env = "QBT_PASSWORD".
+
+[control]
+poll_seconds = 60
+enable_at = 60
+disable_at = 45
+min_hold_seconds = 180             # Set to 0 to disable minimum hold.
+max_sample_age_seconds = 150       # Based on the actual upstream sample timestamp.
+future_tolerance_seconds = 10
+timeout_seconds = 10               # Per HTTP request, not whole poll.
+error_backoff_max_seconds = 300

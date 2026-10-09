@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+.env
+*.env
+!secrets.env.example
+config.toml
+secrets/
+*.log
+*.local.toml
