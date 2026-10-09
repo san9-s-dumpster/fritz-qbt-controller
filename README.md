@@ -12,12 +12,13 @@ fresh segment data, and mode reads from qBittorrent 5.2.4 (Web API 2.15.1).
 Actual speed-mode and numeric upload-cap changes have only been tested against simulated servers.
 The included systemd unit defaults to dry-run and has not been installed or started.
 
-Validation on 2026-10-09: **193 tests passed**, including authenticated local HTTP
+Validation on 2026-10-10: **218 tests passed**, including authenticated local HTTP
 integration tests for explicit setting, legacy toggling, and both older and
 qBittorrent 5.2 login formats, router timing probes, optional phase alignment,
 stepped upload control, paired own/total parsing, conservative upload windows,
 own-aware shadow safeguards, and adaptive live-control recovery, guarded ramps,
-verified emergency changes and dry-run behavior. The systemd user unit
+verified emergency changes, dynamic DOCSIS capacity, channel authentication,
+capacity-change recovery and dry-run behavior. The systemd user unit
 passed `systemd-analyze --user verify`. A local `.venv` was created with access to
 the system's build tools; the project was installed there in editable mode without
 downloading dependencies, and its command-line entry point was checked. No global
@@ -38,6 +39,7 @@ normal/alternative switching, `strategy = "tiers"` for stepped upload caps, or
 | Stepped upload only | `[tiers]` | `reserve_percent`, `hysteresis_percent`, `release_seconds`, `bands` |
 | Own-aware control or tier shadow | `[adaptive]` | Own uplink estimate, soft target, recovery/history, ramp size, counter sampling and hypothesized window offset |
 | Tier shadow only | `[adaptive]` | `shadow_enabled`; ignored when strategy is adaptive |
+| Stepped and adaptive upload only | `[docsis]` | Dynamic SC-QAM capacity, overhead adjustment, assumed symbol rate and channel observation age |
 
 Mode-switching keys stay in `[control]` even though they have their own comment
 group. They do not affect the stepped policy. The `[tiers]` settings do not affect
@@ -45,6 +47,12 @@ mode switching. `min_hold_seconds` holds alternative mode; `release_seconds`
 delays an increase in a stepped upload cap. `[adaptive].recovery_seconds` delays
 adaptive increases. Values in an inactive group are still
 validated if present. Editing comments or rearranging keys does not change behavior.
+
+Optional [dynamic DOCSIS capacity](docs/dynamic-capacity.md) replaces the fixed
+node estimate with a model based on observed upstream SC-QAM modulation at each
+main poll. The adaptive example enables it. This is a partial signal-capacity
+estimate, excludes OFDMA, and keeps your own uplink ceiling separate. It is not
+a measurement of full usable node capacity. Missing data blocks increases.
 
 The following defaults describe the mode-switching strategy:
 

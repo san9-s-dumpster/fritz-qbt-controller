@@ -117,6 +117,21 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             self.load(CONFIG + '[control]\nstrategy="something"')
 
+    def test_dynamic_docsis_capacity_is_opt_in_and_numeric_strategies_only(self):
+        self.assertFalse(self.load().docsis.dynamic_capacity)
+        settings = self.load(CONFIG + '[control]\nstrategy="adaptive"\n[docsis]\ndynamic_capacity=true')
+        self.assertTrue(settings.docsis.dynamic_capacity)
+        self.assertEqual(settings.docsis.capacity_efficiency, 0.8)
+        with self.assertRaises(ConfigError):
+            self.load(CONFIG + '[docsis]\ndynamic_capacity=true')
+
+    def test_invalid_docsis_settings_are_rejected(self):
+        for entry in ('dynamic_capacity=1', 'capacity_efficiency=0', 'capacity_efficiency=1.1',
+                      'capacity_efficiency=nan', 'default_symbol_rate_ksps=5.12',
+                      'default_symbol_rate_ksps=5120000', 'max_sample_age_seconds=0', 'unknown=1'):
+            with self.subTest(entry=entry), self.assertRaises(ConfigError):
+                self.load(CONFIG + '[control]\nstrategy="adaptive"\n[docsis]\n' + entry)
+
     def test_rejects_equal_or_reversed_hysteresis(self):
         for low in (60, 70):
             with self.subTest(low=low), self.assertRaises(ConfigError):

@@ -28,7 +28,7 @@ error_backoff_max_seconds = 300
 
 # SHARED UPLOAD SETTINGS — these three keys are used by tiers AND adaptive.
 [tiers]
-node_capacity_mbps = 80           # Shared-node estimate, not a verified capacity.
+node_capacity_mbps = 80           # Fixed, or fallback when docsis.dynamic_capacity is enabled.
 emergency_at = 80
 emergency_upload_kbps = 10        # 10000 B/s rounds DOWN to 9216 B/s (9 KiB/s).
 # STEPPED UPLOAD ONLY — remaining [tiers] keys are ignored by adaptive and mode.
@@ -62,3 +62,10 @@ cap_step_kbps = 50                # Round proposals down in this decimal KB/s st
 saturation_fraction = 0.80        # Actual window upload must use at least 80% of the current cap.
 stats_poll_seconds = 5            # qBittorrent counter reads; router still polls every 60s.
 window_end_offset_seconds = 0     # UNVERIFIED hypothesis: router window ends at sample timestamp.
+
+# DOCSIS CHANNEL ESTIMATE — stepped/adaptive upload only.
+[docsis]
+dynamic_capacity = false          # Opt in to replacing the fixed node estimate.
+capacity_efficiency = 0.80
+default_symbol_rate_ksps = 5120
+max_sample_age_seconds = 90

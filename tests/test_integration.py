@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fritz_qbt.__main__ import main
 from fritz_qbt.adaptive import AdaptiveSettings
+from fritz_qbt.docsis import DocsisSettings
 from fritz_qbt.config import Endpoint, Settings
 from fritz_qbt.errors import HttpStatus, ProtocolError, TransportError
 from fritz_qbt.fritzbox import FritzBox
@@ -23,6 +24,7 @@ from fritz_qbt.qbittorrent import QBittorrent
 from fritz_qbt.probe import ProbeHttp, measure
 from fritz_qbt.service import Controller
 from tests.test_fritzbox import segment, session
+from tests.test_docsis import channels
 from tests.test_service import Clock
 
 
@@ -40,6 +42,8 @@ def fake_server():
     state.stats_supplier = None
     state.upload_reply_status = 200
     state.sample = segment([80])
+    state.docsis = channels(("32QAM", "32QAM", "16QAM", "64QAM"), ofdma=1)
+    state.docsis_status = 200
     state.events = []
     state.changes = []
 
@@ -86,6 +90,12 @@ def fake_server():
                     self.respond(403)
                 else:
                     self.respond(200, json.dumps(state.sample).encode())
+                return
+            if path == "/router/data.lua" and method == "POST":
+                if form.get("sid") != ["0123456789abcdef"] or form.get("page") != ["docInfo"]:
+                    self.respond(403)
+                else:
+                    self.respond(state.docsis_status, json.dumps(state.docsis).encode())
                 return
             if path == "/qbt/api/v2/auth/login":
                 if form == {"username": ["admin & user"], "password": ["test secret & +"]}:
@@ -153,6 +163,37 @@ def clients(state):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_real_http_channel_query_reuses_sid_and_reports_partial_capacity(self):
+        with fake_server() as state:
+            _, fritz, _ = clients(state)
+            result = fritz.read_channels()
+            self.assertAlmostEqual(result.gross_mbps, 102.4)
+            self.assertEqual(result.ofdma_count, 1)
+            fritz.read_sample()
+            self.assertEqual(state.events.count(("POST", "/router/login_sid.lua")), 1)
+            self.assertEqual(state.events.count(("POST", "/router/data.lua")), 1)
+            self.assertEqual(state.upload_changes + state.changes, [])
+
+    def test_real_http_dynamic_capacity_dry_run_and_verified_reduction(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state)
+            settings = replace(settings, strategy="adaptive", docsis=DocsisSettings(dynamic_capacity=True))
+            clock = Clock()
+            state.docsis = channels(("64QAM",))
+            state.sample = segment([40], last=clock.wall)
+            state.upload_limit = 6_000_000 // 1024 * 1024
+            for dry_run in (True, False):
+                controller = Controller(settings, fritz, qbt, dry_run=dry_run,
+                                        wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+                self.assertTrue(controller.poll_once())
+                self.assertAlmostEqual(controller._node_capacity, 24.576)
+                if dry_run:
+                    self.assertEqual(state.upload_changes, [])
+            self.assertEqual(len(state.upload_changes), 1)
+            self.assertLessEqual(state.upload_limit, 1_075_200)
+            self.assertEqual(state.changes, [])
+            self.assertFalse(any("Download" in path for _, path in state.events))
+
     def test_real_http_adaptive_recovery_ramp_and_emergency_are_verified(self):
         with fake_server() as state:
             settings, fritz, qbt = clients(state)

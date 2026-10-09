@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from .errors import AuthenticationError, HttpStatus, LoginBlocked, ProtocolError
 from .http import parse_json
+from .docsis import parse_upstream_channels
 
 ZERO_SID = "0000000000000000"
 SEGMENT_PATH = "/api/v0/monitor/segment/0"
@@ -164,3 +165,28 @@ class FritzBox:
                     raise AuthenticationError("FRITZ!Box segment access denied after login") from None
                 raise
         return parse_segment(parse_json(raw))
+
+    def read_channels(self, default_symbol_rate_ksps=5120):
+        """Read docInfo via POST; this queries the UI and changes no router setting."""
+        for attempt in range(2):
+            if self._sid is None:
+                self.login()
+            try:
+                raw = self.http.request("/data.lua", method="POST", form={
+                    "xhr": 1, "sid": self._sid, "lang": "de", "page": "docInfo",
+                    "xhrId": "all", "no_sidrenew": "",
+                })
+            except HttpStatus as exc:
+                if exc.status not in {401, 403}:
+                    raise
+                self._sid = None
+                if attempt:
+                    raise AuthenticationError("FRITZ!Box channel access denied after login") from None
+                continue
+            body = parse_json(raw)
+            if isinstance(body, dict) and (body.get("pid") == "login" or body.get("sid") == ZERO_SID):
+                self._sid = None
+                if attempt:
+                    raise AuthenticationError("FRITZ!Box channel access denied after login")
+                continue
+            return parse_upstream_channels(body, default_symbol_rate_ksps)

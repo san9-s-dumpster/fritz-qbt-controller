@@ -51,8 +51,9 @@ class AdaptivePolicy:
         rounded = int(value / step) * step
         return max(cap_bytes(self.tiers.emergency_upload_kbps), cap_bytes(rounded / 1000))
 
-    def decide(self, sample, current, window, now):
-        node_bytes = self.tiers.node_capacity_mbps * 1_000_000 / 8
+    def decide(self, sample, current, window, now, node_capacity_mbps=None):
+        capacity = self.tiers.node_capacity_mbps if node_capacity_mbps is None else node_capacity_mbps
+        node_bytes = capacity * 1_000_000 / 8
         own = sample.own_upstream_percent
         usable = own is not None and window is not None
         credit = min(own, window.bytes_per_second / node_bytes * 100) if usable else 0

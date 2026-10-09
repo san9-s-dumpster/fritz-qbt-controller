@@ -8,6 +8,7 @@ import tomllib
 
 from .errors import ConfigError
 from .adaptive import AdaptiveSettings
+from .docsis import DocsisSettings
 from .http import validate_url
 from .tiers import Band, TierSettings, cap_bytes
 
@@ -36,6 +37,7 @@ class Settings:
     strategy: str = "mode"
     tiers: TierSettings = field(default_factory=TierSettings)
     adaptive: AdaptiveSettings = field(default_factory=AdaptiveSettings)
+    docsis: DocsisSettings = field(default_factory=DocsisSettings)
 
 
 def _number(table, name, default, minimum, maximum):
@@ -158,9 +160,9 @@ def load_config(path: Path) -> Settings:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError):
         raise ConfigError("Cannot read configuration or invalid TOML") from None
-    if set(data) - {"fritzbox", "qbittorrent", "control", "tiers", "adaptive"}:
+    if set(data) - {"fritzbox", "qbittorrent", "control", "tiers", "adaptive", "docsis"}:
         raise ConfigError("Unknown top-level configuration section")
-    for name in ("fritzbox", "qbittorrent", "control", "tiers", "adaptive"):
+    for name in ("fritzbox", "qbittorrent", "control", "tiers", "adaptive", "docsis"):
         if not isinstance(data.get(name, {}), dict):
             raise ConfigError(f"{name} must be a TOML table")
     control = data.get("control", {})
@@ -193,9 +195,25 @@ def load_config(path: Path) -> Settings:
     adaptive_table = dict(data.get("adaptive", {}))
     adaptive_table.setdefault("target_percent", min(75, tiers.emergency_at * 0.9375))
     adaptive = _adaptive(adaptive_table, tiers, strategy)
+    docsis_table = data.get("docsis", {})
+    docsis_bounds = {
+        "capacity_efficiency": (0.8, 0.01, 1),
+        "default_symbol_rate_ksps": (5120, 160, 5120),
+        "max_sample_age_seconds": (90, 1, 300),
+    }
+    if set(docsis_table) - set(docsis_bounds) - {"dynamic_capacity"}:
+        raise ConfigError("Unknown docsis setting")
+    dynamic = docsis_table.get("dynamic_capacity", False)
+    if not isinstance(dynamic, bool):
+        raise ConfigError("docsis.dynamic_capacity must be true or false")
+    if dynamic and strategy == "mode":
+        raise ConfigError("Dynamic DOCSIS capacity requires strategy = tiers or adaptive")
+    docsis = DocsisSettings(dynamic_capacity=dynamic, **{
+        key: _number(docsis_table, key, *bound) for key, bound in docsis_bounds.items()
+    })
     return Settings(
         _endpoint(data.get("fritzbox", {}), "FRITZ", path.parent),
         _endpoint(data.get("qbittorrent", {}), "QBT", path.parent),
-        strategy=strategy, tiers=tiers, adaptive=adaptive,
+        strategy=strategy, tiers=tiers, adaptive=adaptive, docsis=docsis,
         **options,
     )

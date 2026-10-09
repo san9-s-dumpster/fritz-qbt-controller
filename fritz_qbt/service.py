@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from .errors import ControllerError, LoginBlocked, ProtocolError
 from .policy import Policy
-from .tiers import TierPolicy
+from .tiers import TierPolicy, LimitDecision
 from .adaptive import AdaptivePolicy
 from .telemetry import UploadHistory
 from .formatting import cap, rate
@@ -37,6 +37,11 @@ class Controller:
         self._simulated_limit = None
         self.failures = 0
         self.retry_after = 0
+        self._channels = None
+        self._channels_at = None
+        self._node_capacity = settings.tiers.node_capacity_mbps
+        self._capacity_available = True
+        self._capacity_changed = False
 
     def _fresh(self, sample):
         age = self.wall_clock() - sample.timestamp
@@ -51,9 +56,62 @@ class Controller:
     def _observing_upload(self):
         return self.settings.strategy == "adaptive" or self.settings.adaptive.shadow_enabled
 
+    def _reset_upload_recovery(self):
+        self.tier_policy.reset_release()
+        self.adaptive_policy.reset()
+        self.upload_history.reset()
+
+    def _read_docsis(self):
+        previous_available = self._capacity_available
+        self._channels = None
+        self._channels_at = self.monotonic()
+        try:
+            self._channels = self.fritzbox.read_channels(self.settings.docsis.default_symbol_rate_ksps)
+            self._fresh_channels()
+        except ControllerError as exc:
+            self._channels = None
+            log.warning("DOCSIS channels unavailable: %s; no capacity-based increases", exc)
+        gross = self._channels.gross_mbps if self._channels is not None else None
+        self._capacity_available = gross is not None
+        capacity = (gross * self.settings.docsis.capacity_efficiency if gross is not None
+                    else min(self._node_capacity, self.settings.tiers.node_capacity_mbps))
+        self._capacity_changed = capacity != self._node_capacity
+        self._node_capacity = capacity
+        if self._capacity_changed or not self._capacity_available or not previous_available:
+            # Old traffic windows must not earn credit using a new denominator.
+            self._reset_upload_recovery()
+        if self._channels is not None:
+            details = ", ".join(
+                f"{ch.channel_id}:{ch.modulation}=" +
+                ("unavailable" if ch.gross_mbps is None else f"{ch.gross_mbps:.2f} Mbit/s")
+                for ch in self._channels.channels
+            )
+            log.info("DOCSIS: SC-QAM [%s] gross=%s model=%.2f Mbit/s efficiency=%.2f "
+                     "assumed_symbol_rates=%d OFDMA=%d (excluded; estimate is SC-QAM only)%s",
+                     details, "unavailable" if gross is None else f"{gross:.2f} Mbit/s",
+                     capacity, self.settings.docsis.capacity_efficiency,
+                     sum(ch.symbol_rate_assumed for ch in self._channels.channels),
+                     self._channels.ofdma_count,
+                     " (capacity unavailable; no increases)" if not self._capacity_available else "")
+
+    def _fresh_channels(self):
+        if self._channels_at is None or not 0 <= self.monotonic() - self._channels_at <= self.settings.docsis.max_sample_age_seconds:
+            raise ProtocolError("DOCSIS channel observation is stale; preserving setting")
+
+    def _fresh_inputs(self, sample):
+        self._fresh(sample)
+        if self.settings.docsis.dynamic_capacity and self._capacity_available:
+            self._fresh_channels()
+
+    def _increase_allowed(self, sample, current, desired):
+        return (current == 0 or desired <= current or
+                (self._capacity_available and sample.timestamp != self.last_processed))
+
     def poll_once(self) -> bool:
         self.retry_after = 0
         try:
+            if self.settings.docsis.dynamic_capacity:
+                self._read_docsis()
             sample = self.fritzbox.read_sample()
             age = self._fresh(sample)
             if self.settings.strategy == "adaptive":
@@ -120,11 +178,13 @@ class Controller:
             raise ProtocolError("Tier control requires normal mode; select it manually before activation")
         actual = self.qbittorrent.get_upload_limit()
         current = actual if not self.dry_run or self._simulated_limit is None else self._simulated_limit
-        if sample.timestamp == self.last_processed:
+        if sample.timestamp == self.last_processed and not self._capacity_changed:
             log.info("No new upstream sample; observed upload cap=%s", cap(actual))
             return
-        decision = self.tier_policy.decide(sample.upstream_percent, current, self.monotonic())
-        self._fresh(sample)
+        decision = self.tier_policy.decide(sample.upstream_percent, current, self.monotonic(), self._node_capacity)
+        if not self._increase_allowed(sample, current, decision.upload_bytes):
+            decision = LimitDecision(current, "DOCSIS capacity unavailable or duplicate utilization; no increase")
+        self._fresh_inputs(sample)
         stamp = datetime.fromtimestamp(sample.timestamp, timezone.utc).isoformat()
         log.info("Upstream total=%.2f%% sample=%s age=%.0fs upload=%s decision=%s (%s)",
                  sample.upstream_percent, stamp, age, cap(current), cap(decision.upload_bytes), decision.reason)
@@ -138,9 +198,10 @@ class Controller:
             self._simulated_limit = decision.upload_bytes
         else:
             def before_write(observed):
-                self._fresh(sample)
-                latest = self.tier_policy.decide(sample.upstream_percent, observed, self.monotonic())
-                return latest.upload_bytes == decision.upload_bytes
+                self._fresh_inputs(sample)
+                latest = self.tier_policy.decide(sample.upstream_percent, observed, self.monotonic(), self._node_capacity)
+                return (latest.upload_bytes == decision.upload_bytes and
+                        self._increase_allowed(sample, observed, latest.upload_bytes))
 
             confirmed = self.qbittorrent.ensure_upload_limit(
                 decision.upload_bytes, dry_run=False, before_write=before_write,
@@ -150,10 +211,12 @@ class Controller:
     def _log_shadow(self, sample, actual):
         """Compare against real observations, never a pretend dry-run upload."""
         window = self._upload_window(sample)
-        decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic())
+        decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic(), self._node_capacity)
         self._log_adaptive("SHADOW ONLY", sample, actual, window, decision)
 
     def _upload_window(self, sample):
+        if not self._capacity_available:
+            return None
         end = sample.timestamp + self.settings.adaptive.window_end_offset_seconds
         return self.upload_history.window(end - sample.sample_interval_seconds, end)
 
@@ -179,17 +242,17 @@ class Controller:
         if self.qbittorrent.get_mode():
             raise ProtocolError("Adaptive control requires normal mode; select it manually before activation")
         actual = self.qbittorrent.get_upload_limit()
-        if sample.timestamp == self.last_processed:
+        if sample.timestamp == self.last_processed and not self._capacity_changed:
             log.info("No new upstream sample; observed upload cap=%s", cap(actual))
             return
         # An emergency must not wait for extra counter reads. For other samples,
         # refresh due observations; failure clears credit but permits reductions.
         if sample.upstream_percent < self.settings.tiers.emergency_at:
             self._sample_upload()
-        self._fresh(sample)
+        self._fresh_inputs(sample)
         previous = deepcopy(self.adaptive_policy)
         window = self._upload_window(sample)
-        decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic())
+        decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic(), self._node_capacity)
         self._log_adaptive("ADAPTIVE", sample, actual, window, decision)
         if decision.upload_bytes == actual:
             return
@@ -201,16 +264,17 @@ class Controller:
             return
 
         def before_write(observed):
-            self._fresh(sample)
+            self._fresh_inputs(sample)
             if observed > 0 and decision.upload_bytes > observed:
                 # Detect a session-counter reset or stats failure immediately
                 # before an increase, not only on the next five-second tick.
                 self._sample_upload(force=True)
-                self._fresh(sample)
+                self._fresh_inputs(sample)
             checked = deepcopy(previous)
-            latest = checked.decide(sample, observed, self._upload_window(sample), self.monotonic())
+            latest = checked.decide(sample, observed, self._upload_window(sample), self.monotonic(), self._node_capacity)
             self.adaptive_policy = checked
-            if latest.upload_bytes != decision.upload_bytes:
+            if (latest.upload_bytes != decision.upload_bytes or
+                    not self._increase_allowed(sample, observed, latest.upload_bytes)):
                 log.info("Adaptive write deferred after recheck: %s; observed cap=%s",
                          latest.reason, cap(observed))
                 return False

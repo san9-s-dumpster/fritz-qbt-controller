@@ -67,6 +67,10 @@ def main(argv=None):
             log.info("Starting %s; strategy=%s poll=%.0fs phase=%s",
                      "DRY-RUN" if dry_run else "LIVE CONTROL", settings.strategy,
                      settings.poll_seconds, settings.poll_phase_seconds)
+            if settings.docsis.dynamic_capacity:
+                log.info("DOCSIS dynamic SC-QAM capacity enabled; fixed node estimate is fallback only; "
+                         "efficiency=%.2f assumed symbol rate=%.0f ksymbol/s; OFDMA excluded",
+                         settings.docsis.capacity_efficiency, settings.docsis.default_symbol_rate_ksps)
             if settings.strategy == "tiers":
                 log.info("Node estimate=%.1f Mbit/s emergency>=%.1f%% cap=%s reserve=%.1fpp release=%.0fs",
                          settings.tiers.node_capacity_mbps, settings.tiers.emergency_at,

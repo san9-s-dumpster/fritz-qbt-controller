@@ -28,7 +28,7 @@ error_backoff_max_seconds = 300
 # SHARED UPLOAD SETTINGS — used by tiers AND adaptive; ignored by mode switching.
 # Kept in [tiers] for compatibility. Other tier keys/bands do not affect adaptive.
 [tiers]
-node_capacity_mbps = 80           # Shared-node estimate; separate from your own uplink.
+node_capacity_mbps = 80           # Fallback if dynamic capacity is enabled; otherwise fixed.
 emergency_at = 80
 emergency_upload_kbps = 10        # Quantizes DOWN to 9 KiB/s.
 
@@ -48,3 +48,10 @@ window_end_offset_seconds = 0     # Assumed window end at sample timestamp; stil
 
 # TIER SHADOW ONLY — ignored when strategy = "adaptive"; adaptive controls with --apply.
 shadow_enabled = false
+
+# DOCSIS CHANNEL ESTIMATE — stepped/adaptive upload only; never mode switching.
+[docsis]
+dynamic_capacity = true
+capacity_efficiency = 0.80        # Conservative model adjustment, not measured overhead.
+default_symbol_rate_ksps = 5120   # Assumed when docInfo omits symbolRate (ksymbol/s).
+max_sample_age_seconds = 90       # Age since local channel request began; no cached reuse.
