@@ -1,12 +1,22 @@
-# Own-aware shadow comparison
+# Own-aware adaptive control and shadow comparison
 
-Set `[adaptive].shadow_enabled = true` in your private `config.toml` while keeping
-`[control].strategy = "tiers"`. See `config.tiers.example.toml` for every setting.
-Run `python -m fritz_qbt --config config.toml --dry-run` to collect observations.
-`SHADOW ONLY` lines compare an own-aware proposal with qBittorrent's actual cap.
-The current tier strategy continues to make its usual decisions. Even with
-`--apply`, **adaptive proposals are never passed to a setter**. There is no live
-adaptive strategy in this version. Disabling shadow stops the extra counter reads.
+Select `[control].strategy = "adaptive"` in your private `config.toml` to use the
+third control strategy. With `--apply`, it sets and verifies qBittorrent's normal
+upload cap. `config.adaptive.example.toml` labels all its settings. Increases
+are rechecked against fresh router data, the latest cap and a fresh session
+counter before the setter is allowed to proceed. A manual cap change, counter
+reset or observation failure can defer that increase. Alternative mode must be
+disabled manually before starting; adaptive never switches profiles itself.
+
+With `--dry-run`, adaptive sends no setting changes and logs `would set` for a
+different cap. Every evaluation still uses real traffic and the real current cap;
+unapplied decisions do not create a pretend future load. Restart the controller
+after editing `strategy`; running instances do not reload the config.
+
+For comparison alongside stepped control, instead keep `strategy = "tiers"`
+and set `[adaptive].shadow_enabled = true`. Only this tier shadow comparison
+logs `SHADOW ONLY` proposals that are never applied, including with `--apply`.
+`shadow_enabled` is ignored when adaptive is selected, which always reads counters.
 
 ## Credit and bandwidth budget
 
@@ -58,7 +68,7 @@ offset is zero; a negative offset tests an older window. Positive offsets are
 unsupported because the latest window would not yet be observable.
 
 [qBittorrent's transfer API](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29)
-provides uploaded bytes for its session. Every five seconds, shadow takes a GET
+provides uploaded bytes for its session. Every five seconds, adaptive takes a GET
 reading of that counter. It counts only byte differences between requests wholly
 inside the hypothesized router window and divides by the **full window duration**.
 Unknown boundary bytes receive no credit. `coverage=55.0/60.0s`, for example,
@@ -70,9 +80,10 @@ startup for a full preceding window. Older startup background peaks can delay
 a larger budget further until they expire.
 
 Counter decreases, missing reads, long gaps, or host clock corrections invalidate
-history. Shadow failures have their own bounded retry spacing and do not prevent
-the established tier policy from acting. Router failures invalidate both window
-history and shadow recovery. Router polls retain their configured cadence; counter
+history. Counter failures have their own bounded retry spacing. They clear credit
+and block adaptive increases, while conservative reductions remain possible and
+the emergency throttle acts before optional counter reads. Router failures
+invalidate window history and recovery. Router polls retain their configured cadence; counter
 reads occur between polls and never cause burst catch-up. A slow counter request
 can delay the next router poll by up to the configured per-request HTTP timeout.
 
@@ -94,7 +105,7 @@ stored locally in ignored `own-shadow.local.json`; no credentials or raw API
 responses were recorded. This validates data access and window collection,
 not averaging-window semantics or the physical capacity estimate.
 
-## Proposal rules
+## Control rules
 
 - Total at or above 80% overrides credit and proposes 10 KB/s, quantized to 9216 B/s.
 - Total at or above 75% immediately proposes a reduction toward the soft target.
@@ -108,9 +119,9 @@ not averaging-window semantics or the physical capacity estimate.
   estimated headroom, whichever is smaller. Proposals use 50 KB/s steps, rounded
   down again to whole KiB/s. Sustained safe conditions allow another small ramp
   next minute without restarting the three-minute wait.
-- Shadow always compares against the real current cap and real uploaded bytes.
+- Adaptive always compares against the real current cap and real uploaded bytes.
   Unapplied proposals do not accumulate into an imaginary upload trajectory.
 
 With one-minute router data and traffic from neighbors, no controller can guarantee
 the segment stays below 80% between reports. The 75% target leaves room to react;
-shadow measurements let us evaluate the assumptions before enabling a new policy.
+shadow measurements remain available for evaluating the assumptions with tier control.

@@ -2,7 +2,8 @@
 
 A small Python service for Arch Linux. It reads cable **total upstream segment
 utilization** from the router and switches between qBittorrent's existing normal
-and alternative speed limits, or optionally sets stepped upload caps.
+and alternative speed limits, sets stepped upload caps, or adapts upload caps
+using its own upstream share and measured qBittorrent uploads.
 Requires Python 3.11+; no runtime dependencies.
 
 The initial implementation is complete and tested with mocks and local fake HTTP
@@ -11,11 +12,12 @@ fresh segment data, and mode reads from qBittorrent 5.2.4 (Web API 2.15.1).
 Actual speed-mode and numeric upload-cap changes have only been tested against simulated servers.
 The included systemd unit defaults to dry-run and has not been installed or started.
 
-Validation on 2026-10-09: **177 tests passed**, including authenticated local HTTP
+Validation on 2026-10-09: **193 tests passed**, including authenticated local HTTP
 integration tests for explicit setting, legacy toggling, and both older and
 qBittorrent 5.2 login formats, router timing probes, optional phase alignment,
 stepped upload control, paired own/total parsing, conservative upload windows,
-and own-aware shadow safeguards. The systemd user unit
+own-aware shadow safeguards, and adaptive live-control recovery, guarded ramps,
+verified emergency changes and dry-run behavior. The systemd user unit
 passed `systemd-analyze --user verify`. A local `.venv` was created with access to
 the system's build tools; the project was installed there in editable mode without
 downloading dependencies, and its command-line entry point was checked. No global
@@ -24,20 +26,24 @@ Python packages were changed. Use `.venv/bin/fritz-qbt-controller` if preferred.
 ## Behavior
 
 Configuration files label settings by strategy. Choose `strategy = "mode"` for
-normal/alternative switching or `strategy = "tiers"` for stepped upload caps.
+normal/alternative switching, `strategy = "tiers"` for stepped upload caps, or
+`strategy = "adaptive"` for own-aware adaptive upload control.
 
 | Scope | Section | Settings |
 | --- | --- | --- |
-| Both strategies | `[fritzbox]`, `[qbittorrent]` | Connection URLs, credentials and optional CA files |
-| Both strategies | `[control]` | `strategy`, `poll_seconds`, `poll_phase_seconds`, `max_sample_age_seconds`, `future_tolerance_seconds`, `timeout_seconds`, `error_backoff_max_seconds` |
+| All three strategies | `[fritzbox]`, `[qbittorrent]` | Connection URLs, credentials and optional CA files |
+| All three strategies | `[control]` | `strategy`, `poll_seconds`, `poll_phase_seconds`, `max_sample_age_seconds`, `future_tolerance_seconds`, `timeout_seconds`, `error_backoff_max_seconds` |
 | Mode switching only | `[control]` | `enable_at`, `disable_at`, `min_hold_seconds` |
-| Stepped upload only | `[tiers]` | `node_capacity_mbps`, `emergency_at`, `emergency_upload_kbps`, `reserve_percent`, `hysteresis_percent`, `release_seconds`, `bands` |
-| Own-aware shadow comparison only | `[adaptive]` | `shadow_enabled`, own uplink estimate, soft target, recovery/history, ramp size, counter sampling and hypothesized window offset; never applies caps |
+| Stepped and adaptive upload | `[tiers]` | `node_capacity_mbps`, `emergency_at`, `emergency_upload_kbps` |
+| Stepped upload only | `[tiers]` | `reserve_percent`, `hysteresis_percent`, `release_seconds`, `bands` |
+| Own-aware control or tier shadow | `[adaptive]` | Own uplink estimate, soft target, recovery/history, ramp size, counter sampling and hypothesized window offset |
+| Tier shadow only | `[adaptive]` | `shadow_enabled`; ignored when strategy is adaptive |
 
 Mode-switching keys stay in `[control]` even though they have their own comment
 group. They do not affect the stepped policy. The `[tiers]` settings do not affect
 mode switching. `min_hold_seconds` holds alternative mode; `release_seconds`
-delays an increase in a stepped upload cap. Values in an inactive group are still
+delays an increase in a stepped upload cap. `[adaptive].recovery_seconds` delays
+adaptive increases. Values in an inactive group are still
 validated if present. Editing comments or rearranging keys does not change behavior.
 
 The following defaults describe the mode-switching strategy:
@@ -102,21 +108,26 @@ python -m fritz_qbt.probe --config config.toml --duration 180 --interval 1 --out
 
 This reuses the router session and sends no requests to qBittorrent.
 
-## Own-aware shadow comparison
+## Own-aware adaptive control and shadow comparison
 
-Optional `[adaptive]` settings in `config.tiers.example.toml` add paired router
-`own` readings and five-second qBittorrent session-counter observations. Set
-`shadow_enabled = true` in your private config with `strategy = "tiers"` and run
-in dry-run. Logs labeled `SHADOW ONLY` show actual upload credit, estimated
-background load, budget and an adaptive cap proposal alongside the existing tier
-decision. The default model targets 75%, proposes 10 KB/s at 80%, and allows
-small increases after three minutes of safe readings. These proposals are never
-applied, even with `--apply`; the existing tier policy still owns writes.
+Choose `[control].strategy = "adaptive"` in your private config. The third strategy
+uses paired router `own` readings and five-second qBittorrent session-counter
+observations. `--apply` lets it set and verify the normal upload cap. Use
+`config.adaptive.example.toml` as the complete sample. The default model targets
+75%, throttles to 10 KB/s at 80%, and allows small increases after three minutes
+of fresh safe readings and substantial use of the actual cap. Missing upload
+windows or own readings prevent increases; conservative reductions and emergency
+throttling still work. The router averaging window remains an explicit assumption.
+
+To compare without selecting adaptive control, keep `strategy = "tiers"` and
+set `[adaptive].shadow_enabled = true`. Only this combination produces
+`SHADOW ONLY` proposals that never apply, including with `--apply`.
 
 Read [adaptive-shadow.md](docs/adaptive-shadow.md) for the calculation, timer
 differences, and averaging-window uncertainty. `--once` normally has insufficient
-counter history to grant credit; use continuous observation. No live adaptive
-strategy is available until the measurements and assumptions have been evaluated.
+counter history to grant credit; use continuous observation. Adaptive dry-run
+always compares real measurements with the actual cap and sends no writes; it
+does not invent the traffic that would follow an unapplied adaptive change.
 
 ## Start locally in dry-run
 
@@ -268,7 +279,8 @@ fritz_qbt/qbittorrent.py  authenticated mode/upload reads and guarded changes
 fritz_qbt/policy.py       hysteresis and minimum hold
 fritz_qbt/tiers.py        optional upload bands, headroom and release delay
 fritz_qbt/telemetry.py    conservative windowed qBittorrent byte-counter history
-fritz_qbt/adaptive.py     own-aware shadow proposals; no settings writes
+fritz_qbt/adaptive.py     own-aware policy shared by adaptive control and tier shadow
+fritz_qbt/formatting.py   qBittorrent-style KiB/s and MiB/s log values
 fritz_qbt/probe.py        router-only publication timing diagnostic
 fritz_qbt/service.py      polling, freshness, simulation and recovery
 fritz_qbt/__main__.py     safe CLI and single-instance lock

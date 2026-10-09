@@ -2,6 +2,7 @@
 
 import logging
 import time
+from copy import deepcopy
 from datetime import datetime, timezone
 
 from .errors import ControllerError, LoginBlocked, ProtocolError
@@ -47,12 +48,17 @@ class Controller:
             raise ProtocolError("Upstream timestamp moved backwards; preserving setting")
         return age
 
+    def _observing_upload(self):
+        return self.settings.strategy == "adaptive" or self.settings.adaptive.shadow_enabled
+
     def poll_once(self) -> bool:
         self.retry_after = 0
         try:
             sample = self.fritzbox.read_sample()
             age = self._fresh(sample)
-            if self.settings.strategy == "tiers":
+            if self.settings.strategy == "adaptive":
+                self._poll_adaptive(sample, age)
+            elif self.settings.strategy == "tiers":
                 self._poll_tiers(sample, age)
             else:
                 self._poll_mode(sample, age)
@@ -70,7 +76,7 @@ class Controller:
         if self.failures:
             log.info("Polling recovered after %d failed polls", self.failures)
         self.failures = 0
-        if self.settings.adaptive.shadow_enabled:
+        if self._observing_upload():
             self._sample_upload()
         return True
 
@@ -143,26 +149,81 @@ class Controller:
 
     def _log_shadow(self, sample, actual):
         """Compare against real observations, never a pretend dry-run upload."""
-        end = sample.timestamp + self.settings.adaptive.window_end_offset_seconds
-        window = self.upload_history.window(end - sample.sample_interval_seconds, end)
+        window = self._upload_window(sample)
         decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic())
+        self._log_adaptive("SHADOW ONLY", sample, actual, window, decision)
+
+    def _upload_window(self, sample):
+        end = sample.timestamp + self.settings.adaptive.window_end_offset_seconds
+        return self.upload_history.window(end - sample.sample_interval_seconds, end)
+
+    def _log_adaptive(self, label, sample, actual, window, decision):
         own = sample.own_upstream_percent
+        stamp = datetime.fromtimestamp(sample.timestamp, timezone.utc).isoformat()
         log.info(
-            "SHADOW ONLY (window unverified): total=%.2f%% own=%s neighbors=%s "
+            "%s (window unverified): sample=%s age=%.0fs total=%.2f%% own=%s neighbors=%s "
             "credited=%.2fpp background_max=%.2f%% qbt_window=%s coverage=%s "
-            "actual_cap=%s budget=%s proposed=%s (%s)",
-            sample.upstream_percent,
+            "actual_cap=%s budget=%s %s=%s (%s)",
+            label, stamp, self.wall_clock() - sample.timestamp, sample.upstream_percent,
             "unavailable" if own is None else f"{own:.2f}%",
             "unavailable" if own is None else f"{sample.upstream_percent - own:.2f}%",
             decision.credited_percent, decision.background_percent,
             "warming up/unavailable" if window is None else rate(window.bytes_per_second),
             "unavailable" if window is None else f"{window.covered_seconds:.1f}/{window.duration_seconds:.1f}s",
-            cap(actual), cap(decision.budget_bytes), cap(decision.upload_bytes),
+            cap(actual), cap(decision.budget_bytes),
+            "proposed" if label == "SHADOW ONLY" else "decision", cap(decision.upload_bytes),
             decision.reason,
         )
 
-    def _sample_upload(self):
-        if self.monotonic() < self._next_stats_at:
+    def _poll_adaptive(self, sample, age):
+        if self.qbittorrent.get_mode():
+            raise ProtocolError("Adaptive control requires normal mode; select it manually before activation")
+        actual = self.qbittorrent.get_upload_limit()
+        if sample.timestamp == self.last_processed:
+            log.info("No new upstream sample; observed upload cap=%s", cap(actual))
+            return
+        # An emergency must not wait for extra counter reads. For other samples,
+        # refresh due observations; failure clears credit but permits reductions.
+        if sample.upstream_percent < self.settings.tiers.emergency_at:
+            self._sample_upload()
+        self._fresh(sample)
+        previous = deepcopy(self.adaptive_policy)
+        window = self._upload_window(sample)
+        decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic())
+        self._log_adaptive("ADAPTIVE", sample, actual, window, decision)
+        if decision.upload_bytes == actual:
+            return
+        if self.dry_run:
+            # Own credit must continue to use real traffic; do not invent the
+            # future load that would follow an unapplied cap change.
+            log.info("DRY-RUN: would set adaptive upload cap=%s (actual=%s)",
+                     cap(decision.upload_bytes), cap(actual))
+            return
+
+        def before_write(observed):
+            self._fresh(sample)
+            if observed > 0 and decision.upload_bytes > observed:
+                # Detect a session-counter reset or stats failure immediately
+                # before an increase, not only on the next five-second tick.
+                self._sample_upload(force=True)
+                self._fresh(sample)
+            checked = deepcopy(previous)
+            latest = checked.decide(sample, observed, self._upload_window(sample), self.monotonic())
+            self.adaptive_policy = checked
+            if latest.upload_bytes != decision.upload_bytes:
+                log.info("Adaptive write deferred after recheck: %s; observed cap=%s",
+                         latest.reason, cap(observed))
+                return False
+            return True
+
+        confirmed = self.qbittorrent.ensure_upload_limit(
+            decision.upload_bytes, dry_run=False, before_write=before_write,
+        )
+        log.info("Observed qBittorrent adaptive upload cap=%s%s", cap(confirmed),
+                 " (verified change)" if confirmed == decision.upload_bytes else " (change deferred)")
+
+    def _sample_upload(self, *, force=False):
+        if self.monotonic() < self._next_stats_at and (not force or self._stats_failures):
             return
         started = self.wall_clock()
         try:
@@ -175,13 +236,14 @@ class Controller:
             delay = min(self.settings.poll_seconds * 2 ** min(self._stats_failures - 1, 16),
                         self.settings.error_backoff_max_seconds)
             self._next_stats_at = self.monotonic() + delay
-            log.warning("SHADOW upload observation failed: %s; retry in %.0fs; no credit", exc, delay)
+            label = "ADAPTIVE" if self.settings.strategy == "adaptive" else "SHADOW"
+            log.warning("%s upload observation failed: %s; retry in %.0fs; no credit", label, exc, delay)
             return
         self._stats_failures = 0
         self._next_stats_at = self.monotonic() + self.settings.adaptive.stats_poll_seconds
 
     def _wait_with_stats(self, stop, delay):
-        if not self.settings.adaptive.shadow_enabled:
+        if not self._observing_upload():
             stop.wait(delay)
             return
         deadline = self.monotonic() + delay

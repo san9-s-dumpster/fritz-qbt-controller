@@ -72,10 +72,18 @@ def main(argv=None):
                          settings.tiers.node_capacity_mbps, settings.tiers.emergency_at,
                          cap(cap_bytes(settings.tiers.emergency_upload_kbps)), settings.tiers.reserve_percent,
                          settings.tiers.release_seconds)
-            else:
+            elif settings.strategy == "mode":
                 log.info("Enable>=%.1f%% restore<=%.1f%% hold=%.0fs",
                          settings.enable_at, settings.disable_at, settings.min_hold_seconds)
-            if settings.adaptive.shadow_enabled:
+            else:
+                log.info("ADAPTIVE: node estimate=%.1f Mbit/s target=%.1f%% emergency>=%.1f%% cap=%s "
+                         "uplink estimate=%.1f Mbit/s recovery=%.0fs stats=%.0fs "
+                         "window end=sample%+.0fs (unverified)",
+                         settings.tiers.node_capacity_mbps, settings.adaptive.target_percent,
+                         settings.tiers.emergency_at, cap(cap_bytes(settings.tiers.emergency_upload_kbps)),
+                         settings.adaptive.own_connection_mbps, settings.adaptive.recovery_seconds,
+                         settings.adaptive.stats_poll_seconds, settings.adaptive.window_end_offset_seconds)
+            if settings.adaptive.shadow_enabled and settings.strategy == "tiers":
                 log.info("SHADOW ONLY: own-aware proposals never applied, including with --apply; "
                          "strategy=%s owns control; uplink estimate=%.1f Mbit/s target=%.1f%% "
                          "stats=%.0fs window end=sample%+.0fs (unverified)",

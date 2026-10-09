@@ -10,9 +10,9 @@ url = "http://localhost:8080"
 username = "CHANGE_ME"
 password_file = "secrets/qbt-password"
 
-# SHARED SETTINGS — used by both strategies.
+# SHARED SETTINGS — used by all three strategies.
 [control]
-strategy = "tiers"                # "tiers" = stepped upload caps; "mode" = normal/alternative switching.
+strategy = "tiers"                # "mode" = switching; "tiers" = stepped; "adaptive" = own-aware.
 poll_seconds = 60
 poll_phase_seconds = 5            # Based on the three-minute timing experiment.
 max_sample_age_seconds = 150
@@ -26,11 +26,12 @@ error_backoff_max_seconds = 300
 # disable_at = 45                 # Restore normal limits at or below this utilization %.
 # min_hold_seconds = 180          # Minimum alternative-mode hold; 0 disables it.
 
-# STEPPED UPLOAD ONLY — used when strategy = "tiers"; ignored when strategy = "mode".
+# SHARED UPLOAD SETTINGS — these three keys are used by tiers AND adaptive.
 [tiers]
 node_capacity_mbps = 80           # Shared-node estimate, not a verified capacity.
 emergency_at = 80
 emergency_upload_kbps = 10        # 10000 B/s rounds DOWN to 9216 B/s (9 KiB/s).
+# STEPPED UPLOAD ONLY — remaining [tiers] keys are ignored by adaptive and mode.
 reserve_percent = 5               # Budget full proposed cap below estimated 75%.
 hysteresis_percent = 5            # Extra utilization margin before raising caps.
 release_seconds = 180             # Wait this long before raising a cap; lowering is immediate.
@@ -43,17 +44,17 @@ bands = [
     { at = 70, upload_kbps = 100 },
 ]
 
-# OWN-AWARE SHADOW ONLY — optional comparison alongside strategy = "tiers".
-# These settings NEVER change actual limits, even with --apply.
+# OWN-AWARE SETTINGS — used by strategy = "adaptive" with --apply, or tier shadow comparison.
+# With strategy = "tiers", these only log proposals and NEVER apply them.
 # Uses [tiers].node_capacity_mbps, emergency_at and emergency_upload_kbps.
 # Tier bands, reserve_percent, hysteresis_percent and release_seconds still
 # control the existing stepped policy; they do not control shadow proposals.
 [adaptive]
-shadow_enabled = false            # true adds SHADOW ONLY log lines and byte-counter reads.
+shadow_enabled = false            # Tier shadow only; ignored by adaptive, which always reads counters.
 own_connection_mbps = 80          # Your own uplink, separate from the shared-node estimate.
 uplink_fraction = 0.90            # Maximum proposal = 90% of your own uplink.
 target_percent = 75               # Soft total-utilization target; below tiers.emergency_at.
-recovery_seconds = 180            # Shadow increases wait for sustained safe readings.
+recovery_seconds = 180            # Own-aware increases wait for sustained safe readings.
 background_window_seconds = 180   # Retain the largest estimated background load in this window.
 ramp_upload_kbps = 500            # Maximum proposed increase per NEW router sample.
 ramp_headroom_fraction = 0.25     # Also limit increase to 25% of remaining estimated budget.

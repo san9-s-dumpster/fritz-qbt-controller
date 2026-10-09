@@ -1,0 +1,50 @@
+# Own-aware adaptive upload control. Copy to private config.toml and set credentials.
+# Config caps are decimal KB/s; logs display qBittorrent-style KiB/s or MiB/s.
+[fritzbox]
+url = "http://fritz.box"
+username = "CHANGE_ME"
+password_file = "secrets/fritz-password"
+
+[qbittorrent]
+url = "http://localhost:8080"
+username = "CHANGE_ME"
+password_file = "secrets/qbt-password"
+
+# SHARED SETTINGS — all three strategies.
+[control]
+strategy = "adaptive"             # "mode", "tiers", or "adaptive".
+poll_seconds = 60
+poll_phase_seconds = 5
+max_sample_age_seconds = 150
+future_tolerance_seconds = 10
+timeout_seconds = 10
+error_backoff_max_seconds = 300
+
+# MODE SWITCHING ONLY — ignored by adaptive; these optional keys stay in [control].
+# enable_at = 60
+# disable_at = 45
+# min_hold_seconds = 180
+
+# SHARED UPLOAD SETTINGS — used by tiers AND adaptive; ignored by mode switching.
+# Kept in [tiers] for compatibility. Other tier keys/bands do not affect adaptive.
+[tiers]
+node_capacity_mbps = 80           # Shared-node estimate; separate from your own uplink.
+emergency_at = 80
+emergency_upload_kbps = 10        # Quantizes DOWN to 9 KiB/s.
+
+# OWN-AWARE SETTINGS — adaptive control, or optional shadow comparison with tiers.
+[adaptive]
+own_connection_mbps = 80
+uplink_fraction = 0.90
+target_percent = 75
+recovery_seconds = 180            # Wait before increases; reductions are immediate.
+background_window_seconds = 180
+ramp_upload_kbps = 500            # Maximum increase per NEW router sample.
+ramp_headroom_fraction = 0.25
+cap_step_kbps = 50
+saturation_fraction = 0.80        # Require substantial use of the observed cap before increasing.
+stats_poll_seconds = 5
+window_end_offset_seconds = 0     # Assumed window end at sample timestamp; still unverified.
+
+# TIER SHADOW ONLY — ignored when strategy = "adaptive"; adaptive controls with --apply.
+shadow_enabled = false

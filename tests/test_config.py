@@ -65,7 +65,8 @@ class ConfigTests(unittest.TestCase):
 
     def test_shipped_samples_load_with_local_credential_sources(self):
         root = Path(__file__).resolve().parent.parent
-        for name, strategy in (("config.example.toml", "mode"), ("config.tiers.example.toml", "tiers")):
+        for name, strategy in (("config.example.toml", "mode"), ("config.tiers.example.toml", "tiers"),
+                               ("config.adaptive.example.toml", "adaptive")):
             text = (root / name).read_text(encoding="utf-8")
             text = text.replace('password_file = "secrets/fritz-password"', 'password_env = "FRITZ_PASSWORD"')
             text = text.replace('password_file = "secrets/qbt-password"', 'password_env = "QBT_PASSWORD"')
@@ -85,7 +86,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(settings.adaptive.own_connection_mbps, 40)
         self.assertEqual(settings.adaptive.recovery_seconds, 180)
 
-    def test_invalid_adaptive_settings_and_live_strategy_are_rejected(self):
+    def test_invalid_adaptive_settings_are_rejected(self):
         for extra in ('shadow_enabled=1', 'shadow_enabled="true"', 'target_percent=80',
                       'own_connection_mbps=0', 'uplink_fraction=2', 'stats_poll_seconds=0',
                       'window_end_offset_seconds=60', 'cap_step_kbps=501', 'unknown=1',
@@ -94,8 +95,12 @@ class ConfigTests(unittest.TestCase):
                 self.load(CONFIG + '[control]\nstrategy="tiers"\n[adaptive]\n' + extra)
         with self.assertRaises(ConfigError):
             self.load(CONFIG + '[adaptive]\nshadow_enabled=true')
-        with self.assertRaises(ConfigError):
-            self.load(CONFIG + '[control]\nstrategy="adaptive"')
+
+    def test_adaptive_is_third_strategy_and_does_not_require_shadow_enabled(self):
+        settings = self.load(CONFIG + '[control]\nstrategy="adaptive"')
+        self.assertEqual(settings.strategy, "adaptive")
+        self.assertFalse(settings.adaptive.shadow_enabled)
+        self.assertEqual(settings.adaptive.target_percent, 75)
 
     def test_invalid_tiers_fail_cleanly(self):
         entries = ('node_capacity_mbps=0', 'emergency_at=70', 'reserve_percent=80',

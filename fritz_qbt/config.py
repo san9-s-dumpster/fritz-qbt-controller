@@ -139,15 +139,15 @@ def _adaptive(table, tiers, strategy):
         "window_end_offset_seconds": (0, -300, 0),
     }
     if set(table) - set(bounds) - {"shadow_enabled"}:
-        raise ConfigError("Unknown adaptive setting; adaptive supports shadow proposals only")
+        raise ConfigError("Unknown adaptive setting")
     enabled = table.get("shadow_enabled", False)
     if not isinstance(enabled, bool):
         raise ConfigError("adaptive.shadow_enabled must be true or false")
     values = {key: _number(table, key, *bound) for key, bound in bounds.items()}
     if values["target_percent"] >= tiers.emergency_at:
         raise ConfigError("adaptive.target_percent must be lower than tiers.emergency_at")
-    if enabled and strategy != "tiers":
-        raise ConfigError("Adaptive shadow comparison requires strategy = tiers")
+    if enabled and strategy == "mode":
+        raise ConfigError("Adaptive settings require strategy = tiers (shadow) or adaptive")
     if values["cap_step_kbps"] > values["ramp_upload_kbps"]:
         raise ConfigError("adaptive.cap_step_kbps must not exceed ramp_upload_kbps")
     return AdaptiveSettings(shadow_enabled=enabled, **values)
@@ -178,8 +178,8 @@ def load_config(path: Path) -> Settings:
         raise ConfigError("Unknown control setting")
     options = {key: _number(control, key, *bound) for key, bound in bounds.items()}
     strategy = _text(control, "strategy", "mode")
-    if strategy not in {"mode", "tiers"}:
-        raise ConfigError("strategy must be mode or tiers")
+    if strategy not in {"mode", "tiers", "adaptive"}:
+        raise ConfigError("strategy must be mode, tiers or adaptive")
     if options["disable_at"] >= options["enable_at"]:
         raise ConfigError("disable_at must be lower than enable_at")
     if options["error_backoff_max_seconds"] < options["poll_seconds"]:

@@ -1,4 +1,4 @@
-"""Own-aware upload proposals. Shadow only: this module cannot write settings."""
+"""Own-aware upload policy, shared by adaptive control and tier shadow comparisons."""
 
 from collections import deque
 from dataclasses import dataclass

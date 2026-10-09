@@ -37,6 +37,7 @@ def fake_server():
     state.upload_limit = 0
     state.upload_changes = []
     state.transfer_stats = {"up_info_data": 123456, "up_info_speed": 1000}
+    state.stats_supplier = None
     state.upload_reply_status = 200
     state.sample = segment([80])
     state.events = []
@@ -108,7 +109,8 @@ def fake_server():
                     self.respond(200, str(state.upload_limit).encode())
                     return
                 if path.endswith("/info") and method == "GET":
-                    self.respond(200, json.dumps(state.transfer_stats).encode())
+                    body = state.stats_supplier() if state.stats_supplier else state.transfer_stats
+                    self.respond(200, json.dumps(body).encode())
                     return
                 if path.endswith("/setUploadLimit") and method == "POST":
                     state.upload_limit = int(form["limit"][0]) // 1024 * 1024
@@ -151,6 +153,56 @@ def clients(state):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_real_http_adaptive_recovery_ramp_and_emergency_are_verified(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state)
+            settings = replace(settings, strategy="adaptive")
+            clock = Clock()
+            clock.advance(5)
+            origin = clock.wall
+            speed = 2_450_000
+            state.upload_limit = 2499584
+            controller = Controller(settings, fritz, qbt, dry_run=False,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+
+            def stats():
+                clock.advance(0.01)
+                return {"up_info_data": int((clock.wall - origin + 300) * speed), "up_info_speed": speed}
+
+            state.stats_supplier = stats
+            for second in range(-65, 0, 5):
+                controller.upload_history.add(origin + second, origin + second,
+                                              clock.mono + second, (300 + second) * speed)
+            for minute in range(4):
+                if minute:
+                    target = clock.wall + 60
+                    while clock.wall + 5 < target:
+                        clock.advance(5)
+                        controller._sample_upload()
+                    clock.advance(target - clock.wall)
+                state.sample = segment([40], last=clock.wall - clock.wall % 60)
+                state.sample["data"][0]["upstream"] = [20]
+                self.assertTrue(controller.poll_once())
+                self.assertEqual(len(state.upload_changes), 1 if minute == 3 else 0)
+            self.assertEqual(state.upload_changes, [2949120])
+            clock.advance(60)
+            state.sample = segment([80], last=clock.wall - clock.wall % 60)
+            state.sample["data"][0]["upstream"] = [None]
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [2949120, 9216])
+            self.assertEqual(state.changes, [])
+            self.assertEqual(state.events.count(("POST", "/qbt/api/v2/auth/login")), 1)
+
+    def test_real_http_adaptive_dry_run_writes_no_limits(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state)
+            settings = replace(settings, strategy="adaptive")
+            clock = Clock()
+            controller = Controller(settings, fritz, qbt,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes + state.changes, [])
+
     def test_shadow_stats_failure_preserves_existing_emergency_write_only(self):
         with fake_server() as state:
             settings, fritz, qbt = clients(state)

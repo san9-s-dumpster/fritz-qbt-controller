@@ -95,7 +95,7 @@ class QBittorrent:
         if current == desired or dry_run:
             return current
         if self.get_mode():
-            raise ProtocolError("Tier control requires normal mode; select it manually before activation")
+            raise ProtocolError("Upload control requires normal mode; select it manually before activation")
         if before_write is not None and not before_write(current):
             return current
         self._request("/api/v2/transfer/setUploadLimit", method="POST", form={"limit": desired})

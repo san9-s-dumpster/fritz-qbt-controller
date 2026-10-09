@@ -15,9 +15,9 @@ username = "CHANGE_ME"
 password_file = "secrets/qbt-password"
 # Alternative: remove password_file and set password_env = "QBT_PASSWORD".
 
-# SHARED SETTINGS — used by both strategies.
+# SHARED SETTINGS — used by all three strategies.
 [control]
-strategy = "mode"                 # "mode" = normal/alternative switching; "tiers" = stepped upload caps.
+strategy = "mode"                 # "mode" = switching; "tiers" = stepped; "adaptive" = own-aware.
 poll_seconds = 60
 # Optional: poll at second 5 of each minute, after measuring your router's timing.
 # poll_phase_seconds = 5
@@ -26,11 +26,12 @@ future_tolerance_seconds = 10
 timeout_seconds = 10               # Per HTTP request, not whole poll.
 error_backoff_max_seconds = 300
 
-# MODE SWITCHING ONLY — used when strategy = "mode"; ignored when strategy = "tiers".
+# MODE SWITCHING ONLY — ignored by tiers and adaptive.
 # These keys stay in [control].
 enable_at = 60                    # Enable alternative limits at or above this utilization %.
 disable_at = 45                   # Restore normal limits at or below this utilization %.
 min_hold_seconds = 180            # Minimum alternative-mode hold; 0 disables it.
 
-# STEPPED UPLOAD ONLY — all keys in [tiers] apply only to strategy = "tiers".
-# See config.tiers.example.toml for its thresholds, upload caps and release timer.
+# See config.tiers.example.toml for stepped caps and config.adaptive.example.toml
+# for own-aware control. [tiers] node capacity and emergency settings apply to
+# both upload strategies; tier bands/release affect only tiers.
