@@ -51,6 +51,16 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertGreater(second.upload_bytes, first.upload_bytes)
         self.assertEqual(second.reason, "bounded ramp")
 
+    def test_positive_fractional_recovery_wait_never_displays_zero_seconds(self):
+        self.decide(now=0)
+        self.decide(now=60)
+        self.decide(now=120)
+        waiting = self.decide(now=179.99)
+        self.assertEqual(waiting.upload_bytes, cap_bytes(2500))
+        self.assertIn("1s remaining", waiting.reason)
+        ready = self.decide(now=180)
+        self.assertGreater(ready.upload_bytes, cap_bytes(2500))
+
     def test_unapplied_shadow_proposals_do_not_build_a_fictional_cap(self):
         decisions = [self.decide(now=now) for now in (0, 60, 120, 180, 240)]
         self.assertEqual(decisions[-1].upload_bytes, decisions[-2].upload_bytes)

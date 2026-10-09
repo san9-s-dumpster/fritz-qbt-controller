@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
+import math
 
 from .tiers import cap_bytes
 
@@ -119,7 +120,7 @@ class AdaptivePolicy:
             if budget <= current:
                 reason = "at estimated budget"
             elif remaining > 0:
-                reason = f"waiting for sustained lower utilization ({remaining:.0f}s remaining)"
+                reason = f"waiting for sustained lower utilization ({math.ceil(remaining)}s remaining)"
             elif window.bytes_per_second < current * self.settings.saturation_fraction:
                 reason = "current cap not substantially used; no increase"
             else:
