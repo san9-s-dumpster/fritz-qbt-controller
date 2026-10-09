@@ -154,15 +154,52 @@ def fake_server():
         thread.join(timeout=2)
 
 
-def clients(state):
+def clients(state, *, startup_budget_fraction=0):
     fritz_endpoint = Endpoint(state.base_url + "/router", "router & user", "1example!")
     qbt_endpoint = Endpoint(state.base_url + "/qbt", "admin & user", "test secret & +")
     fritz = FritzBox(HttpClient(fritz_endpoint.url), fritz_endpoint.username, fritz_endpoint.password)
     qbt = QBittorrent(HttpClient(qbt_endpoint.url), qbt_endpoint.username, qbt_endpoint.password)
-    return Settings(fritz_endpoint, qbt_endpoint), fritz, qbt
+    return Settings(fritz_endpoint, qbt_endpoint,
+                    adaptive=AdaptiveSettings(startup_budget_fraction=startup_budget_fraction)), fritz, qbt
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_real_http_startup_half_budget_dry_run_live_and_immediate_braking(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state, startup_budget_fraction=0.5)
+            settings = replace(settings, strategy="adaptive", docsis=DocsisSettings(
+                dynamic_capacity=True, modulation_guard=True, expected_upstream_channels=4))
+            clock = Clock()
+            state.upload_limit = 9216
+            state.sample = segment([12.05], last=clock.wall)
+            state.sample["data"][0]["upstream"] = [0.37]
+            dry_run = Controller(settings, fritz, qbt, dry_run=True,
+                                 wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            with self.assertLogs("fritz_qbt", level="INFO") as logs:
+                self.assertTrue(dry_run.poll_once())
+            self.assertEqual(state.upload_changes + state.changes, [])
+            self.assertIn("startup: 50%", "\n".join(logs.output))
+            state.events.clear()
+            controller = Controller(settings, fritz, qbt, dry_run=False,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(len(state.upload_changes), 1)
+            self.assertGreater(state.upload_limit, 3_000_000)
+            self.assertLessEqual(state.upload_limit, 0.5 * (75 - 12.05) / 100 * 81.92 * 1_000_000 / 8)
+            first_write = state.events.index(("POST", "/qbt/api/v2/transfer/setUploadLimit"))
+            self.assertFalse(any(path.endswith("/info") for _, path in state.events[:first_write]))
+            clock.advance(60)
+            state.sample = segment([80], last=clock.wall)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes[-1], 9216)
+            clock.advance(60)
+            state.sample = segment([12.05], last=clock.wall)
+            state.sample["data"][0]["upstream"] = [0.37]
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(len(state.upload_changes), 2)
+            self.assertEqual(state.changes, [])
+            self.assertFalse(any("Download" in path for _, path in state.events))
+
     def test_real_http_8qam_profile_ramps_then_restores_normal_and_preserves_emergency(self):
         with fake_server() as state:
             settings, fritz, qbt = clients(state)

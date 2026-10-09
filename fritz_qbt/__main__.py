@@ -91,6 +91,9 @@ def main(argv=None):
                 log.info("Enable>=%.1f%% restore<=%.1f%% hold=%.0fs",
                          settings.enable_at, settings.disable_at, settings.min_hold_seconds)
             else:
+                if settings.adaptive.startup_budget_fraction > 0:
+                    log.info("Adaptive startup: %.0f%% of conservative budget once per run; zero own-upload credit",
+                             settings.adaptive.startup_budget_fraction * 100)
                 log.info("ADAPTIVE: node %s=%.1f Mbit/s target=%.1f%% emergency>=%.1f%% cap=%s "
                          "uplink estimate=%.1f Mbit/s recovery=%.0fs stats=%.0fs "
                          "window end=sample%+.0fs (unverified)",

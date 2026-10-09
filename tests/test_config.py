@@ -90,7 +90,9 @@ class ConfigTests(unittest.TestCase):
         for extra in ('shadow_enabled=1', 'shadow_enabled="true"', 'target_percent=80',
                       'own_connection_mbps=0', 'uplink_fraction=2', 'stats_poll_seconds=0',
                       'window_end_offset_seconds=60', 'cap_step_kbps=501', 'unknown=1',
-                      'ramp_headroom_fraction=nan', 'recovery_seconds=-1'):
+                      'ramp_headroom_fraction=nan', 'recovery_seconds=-1',
+                      'startup_budget_fraction=-1', 'startup_budget_fraction=1.1',
+                      'startup_budget_fraction=true', 'startup_budget_fraction=nan'):
             with self.subTest(extra=extra), self.assertRaises(ConfigError):
                 self.load(CONFIG + '[control]\nstrategy="tiers"\n[adaptive]\n' + extra)
         with self.assertRaises(ConfigError):
@@ -101,6 +103,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(settings.strategy, "adaptive")
         self.assertFalse(settings.adaptive.shadow_enabled)
         self.assertEqual(settings.adaptive.target_percent, 75)
+        self.assertEqual(settings.adaptive.startup_budget_fraction, 0.5)
+
+    def test_startup_fraction_can_be_changed_or_disabled(self):
+        for fraction in (0, 0.25, 1):
+            with self.subTest(fraction=fraction):
+                settings = self.load(CONFIG + '[control]\nstrategy="adaptive"\n[adaptive]\n'
+                                     f'startup_budget_fraction={fraction}')
+                self.assertEqual(settings.adaptive.startup_budget_fraction, fraction)
 
     def test_invalid_tiers_fail_cleanly(self):
         entries = ('node_capacity_mbps=0', 'emergency_at=70', 'reserve_percent=80',

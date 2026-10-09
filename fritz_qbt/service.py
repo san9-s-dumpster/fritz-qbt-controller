@@ -36,6 +36,8 @@ class Controller:
         self.last_processed = None
         self._simulated_mode = None
         self._simulated_limit = None
+        # Process-scoped: policy/history resets must never rearm startup.
+        self._startup_pending = settings.adaptive.startup_budget_fraction > 0
         self.failures = 0
         self.retry_after = 0
         self._channels = None
@@ -122,6 +124,7 @@ class Controller:
             raise ProtocolError("Modulation upload control requires normal mode; select it manually before activation")
         actual = self.qbittorrent.get_upload_limit()
         ceiling = cap_bytes(self.settings.tiers.emergency_upload_kbps)
+        self._startup_pending = False
         desired = ceiling if actual == 0 else min(actual, ceiling)
         log.warning("MODULATION EMERGENCY: %s; actual upload cap=%s decision=%s",
                     reason, cap(actual), cap(desired))
@@ -293,8 +296,11 @@ class Controller:
     def _log_shadow(self, sample, actual):
         """Compare against real observations, never a pretend dry-run upload."""
         window = self._upload_window(sample)
+        startup = self._startup_pending and self._capacity_available and sample.timestamp != self.last_processed
         decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic(),
-                                               self._node_capacity, self._adaptive_profile())
+                                               self._node_capacity, self._adaptive_profile(), startup=startup)
+        if startup:
+            self._startup_pending = False
         self._log_adaptive("SHADOW ONLY", sample, actual, window, decision)
 
     def _upload_window(self, sample):
@@ -330,15 +336,18 @@ class Controller:
                 and not self._modulation_changed):
             log.info("No new upstream sample; observed upload cap=%s", cap(actual))
             return
-        # An emergency must not wait for extra counter reads. For other samples,
+        startup = self._startup_pending and self._capacity_available and sample.timestamp != self.last_processed
+        # Startup and emergencies act without extra counter reads. Later samples
         # refresh due observations; failure clears credit but permits reductions.
-        if sample.upstream_percent < self.settings.tiers.emergency_at:
+        if not startup and sample.upstream_percent < self.settings.tiers.emergency_at:
             self._sample_upload()
         self._fresh_inputs(sample)
         previous = deepcopy(self.adaptive_policy)
         window = self._upload_window(sample)
         decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic(),
-                                               self._node_capacity, self._adaptive_profile())
+                                               self._node_capacity, self._adaptive_profile(), startup=startup)
+        if startup:
+            self._startup_pending = False
         self._log_adaptive("ADAPTIVE", sample, actual, window, decision)
         if decision.upload_bytes == actual:
             return
@@ -351,14 +360,17 @@ class Controller:
 
         def before_write(observed):
             self._fresh_inputs(sample)
-            if observed > 0 and decision.upload_bytes > observed:
+            if startup and observed != actual:
+                log.info("Startup write deferred: upload cap changed externally; observed=%s", cap(observed))
+                return False
+            if not startup and observed > 0 and decision.upload_bytes > observed:
                 # Detect a session-counter reset or stats failure immediately
                 # before an increase, not only on the next five-second tick.
                 self._sample_upload(force=True)
                 self._fresh_inputs(sample)
             checked = deepcopy(previous)
             latest = checked.decide(sample, observed, self._upload_window(sample), self.monotonic(),
-                                    self._node_capacity, self._adaptive_profile())
+                                    self._node_capacity, self._adaptive_profile(), startup=startup)
             self.adaptive_policy = checked
             if (latest.upload_bytes != decision.upload_bytes or
                     not self._increase_allowed(sample, observed, latest.upload_bytes)):

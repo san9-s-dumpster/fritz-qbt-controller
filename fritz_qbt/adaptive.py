@@ -21,6 +21,7 @@ class AdaptiveSettings:
     saturation_fraction: float = 0.8
     stats_poll_seconds: float = 5
     window_end_offset_seconds: float = 0
+    startup_budget_fraction: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -67,7 +68,7 @@ class AdaptivePolicy:
         personal = self.settings.own_connection_mbps * 1_000_000 / 8 * self.settings.uplink_fraction
         return self._quantize(min(available, personal, 2_147_483_647))
 
-    def decide(self, sample, current, window, now, node_capacity_mbps=None, profile=None):
+    def decide(self, sample, current, window, now, node_capacity_mbps=None, profile=None, *, startup=False):
         target = min(self.settings.target_percent, profile.target_percent) if profile else self.settings.target_percent
         ramp_kbps = min(self.settings.ramp_upload_kbps, profile.ramp_upload_kbps) if profile else self.settings.ramp_upload_kbps
         ramp_fraction = min(self.settings.ramp_headroom_fraction, profile.ramp_headroom_fraction) if profile else self.settings.ramp_headroom_fraction
@@ -75,7 +76,8 @@ class AdaptivePolicy:
         node_bytes = capacity * 1_000_000 / 8
         own = sample.own_upstream_percent
         usable = own is not None and window is not None
-        credit = min(own, window.bytes_per_second / node_bytes * 100) if usable else 0
+        bootstrap = startup and self.settings.startup_budget_fraction > 0
+        credit = min(own, window.bytes_per_second / node_bytes * 100) if usable and not bootstrap else 0
         background = sample.upstream_percent - credit
 
         if self._last_timestamp is not None and sample.timestamp <= self._last_timestamp:
@@ -118,6 +120,10 @@ class AdaptivePolicy:
             proposed = budget if current == 0 else min(current, budget, self._quantize(
                 current * target / sample.upstream_percent))
             reason = "above soft target; reduce immediately"
+        elif bootstrap:
+            self._safe_since = None
+            proposed = min(budget, self._quantize(budget * self.settings.startup_budget_fraction))
+            reason = f"startup: {self.settings.startup_budget_fraction:.0%} of conservative budget; zero own credit"
         elif current == 0 or budget < current:
             self._safe_since = None
             proposed = budget

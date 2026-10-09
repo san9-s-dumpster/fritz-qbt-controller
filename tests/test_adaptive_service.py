@@ -18,7 +18,8 @@ from tests.test_docsis import channels
 class AdaptiveServiceTests(unittest.TestCase):
     def setUp(self):
         endpoint = Endpoint("http://example.invalid", "test-user", "test-secret")
-        self.settings = Settings(endpoint, endpoint, strategy="adaptive", adaptive=AdaptiveSettings())
+        self.settings = Settings(endpoint, endpoint, strategy="adaptive",
+                                 adaptive=AdaptiveSettings(startup_budget_fraction=0))
         self.clock = Clock()
         self.clock.advance(5)  # Match the configured five-second router phase.
         self.origin = self.clock.wall

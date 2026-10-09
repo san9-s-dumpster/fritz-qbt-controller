@@ -107,10 +107,26 @@ not averaging-window semantics or the physical capacity estimate.
 
 ## Control rules
 
+- At startup, the first eligible fresh decision below the active soft target
+  sets `[adaptive].startup_budget_fraction` of the conservative budget (default
+  0.5; set 0 to disable). It gives zero own-upload credit even if a counter window
+  exists, respects the modeled capacity, personal uplink ceiling and cautious
+  8-QAM target, and rounds the result down in the existing cap steps. This initial
+  decision can raise or lower an existing cap and replace unlimited upload; it
+  bypasses the upload-window, recovery-wait, usage and ramp requirements. With
+  the example 6.44 MiB/s budget, the default produces about 3.2 MiB/s.
+  The positive emergency floor applies to tiny budgets. It never exceeds the
+  calculated budget and never runs on stale data or unavailable dynamic capacity.
+- Startup is consumed once per controller run, including when the first valid
+  decision is an emergency or soft-target reduction. Missing data before a
+  decision can defer it until the first valid observation. Policy/history resets,
+  later emergencies and write failures do not rearm it. An externally changed
+  cap cancels the pending startup write. Dry-run proposes it once; tier shadow
+  only logs it. Restarting the controller creates a new startup opportunity.
 - Total at or above 80% overrides credit and proposes 10 KB/s, quantized to 9216 B/s.
 - Total at or above 75% immediately proposes a reduction toward the soft target.
 - A lower estimated budget reduces the proposal immediately.
-- Increases require three minutes of consecutive fresh, safe readings with usable
+- After startup, increases require three minutes of consecutive fresh, safe readings with usable
   own/window data. Missing data, an emergency, unexpected cap changes or observation
   gaps restart recovery. This timer is `[adaptive].recovery_seconds`; it is separate
   from `[tiers].release_seconds` and mode switching's `min_hold_seconds`.

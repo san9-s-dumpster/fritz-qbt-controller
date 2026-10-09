@@ -20,7 +20,7 @@ class ShadowServiceTests(unittest.TestCase):
     def setUp(self):
         endpoint = Endpoint("http://example.invalid", "test-user", "test-secret")
         self.settings = Settings(endpoint, endpoint, strategy="tiers",
-                                 adaptive=AdaptiveSettings(shadow_enabled=True))
+                                 adaptive=AdaptiveSettings(shadow_enabled=True, startup_budget_fraction=0))
         self.clock = Clock()
         self.fritz = Mock()
         self.qbt = FakeTierQbt(self.clock)
@@ -156,3 +156,13 @@ class ShadowServiceTests(unittest.TestCase):
                          (70, 250, 0.125))
         self.assertIn("SHADOW ONLY (window unverified): profile=cautious", "\n".join(logs.output))
         self.assertEqual(self.qbt.cap_commands, [cap_bytes(1500)])
+
+    def test_shadow_startup_proposal_does_not_own_control(self):
+        self.settings = replace(self.settings, adaptive=AdaptiveSettings(shadow_enabled=True))
+        self.controller = Controller(self.settings, self.fritz, self.qbt, dry_run=False,
+                                     wall_clock=lambda: self.clock.wall, monotonic=lambda: self.clock.mono)
+        with self.assertLogs("fritz_qbt", level="INFO") as logs:
+            self.assertTrue(self.poll())
+        self.assertIn("startup: 50%", "\n".join(logs.output))
+        self.assertEqual(self.qbt.cap_commands, [cap_bytes(1500)])
+        self.assertFalse(self.controller._startup_pending)

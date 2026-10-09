@@ -21,6 +21,7 @@ class DynamicCapacityTests(unittest.TestCase):
         endpoint = Endpoint("http://example.invalid", "user", "test-secret")
         self.clock = Clock()
         self.settings = Settings(endpoint, endpoint, strategy="adaptive",
+                                 adaptive=AdaptiveSettings(startup_budget_fraction=0),
                                  docsis=DocsisSettings(dynamic_capacity=True))
         self.fritz = Mock()
         self.fritz.read_channels.return_value = parse_upstream_channels(channels(("64QAM",)))

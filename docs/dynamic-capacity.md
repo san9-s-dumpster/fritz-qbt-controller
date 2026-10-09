@@ -113,6 +113,10 @@ For example, a 64 Mbit/s model with 20% estimated background traffic gives a
 4.0 MB/s budget at a 70% target, before recovery/ramp checks and rounding.
 Ordinary stepped control retains its bands and capacity-based headroom calculation;
 the cautious profile settings only affect adaptive control and shadow proposals.
+The one-time adaptive startup decision uses half its zero-credit budget by
+default, calculated with the cautious target when 8-QAM is present. It does not
+wait for an upload window or use the per-sample ramp bound. Subsequent increases
+use the normal cautious recovery and ramp checks.
 Total utilization at or above `[tiers].emergency_at` still overrides the profile.
 qBittorrent stores whole KiB/s, so 10 KB/s rounds down to 9 KiB/s. The
 controller never changes download limits or switches to the alternative profile.

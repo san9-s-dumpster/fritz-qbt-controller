@@ -54,7 +54,8 @@ shadow_enabled = false            # Tier shadow only; ignored by adaptive, which
 own_connection_mbps = 80          # Your own uplink, separate from the shared-node estimate.
 uplink_fraction = 0.90            # Maximum proposal = 90% of your own uplink.
 target_percent = 75               # Soft total-utilization target; below tiers.emergency_at.
-recovery_seconds = 180            # Own-aware increases wait for sustained safe readings.
+startup_budget_fraction = 0.5     # First safe adaptive/shadow decision uses half the zero-credit budget; 0 disables.
+recovery_seconds = 180            # Later own-aware increases wait for sustained safe readings.
 background_window_seconds = 180   # Retain the largest estimated background load in this window.
 ramp_upload_kbps = 500            # Maximum proposed increase per NEW router sample.
 ramp_headroom_fraction = 0.25     # Also limit increase to 25% of remaining estimated budget.

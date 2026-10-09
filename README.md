@@ -12,13 +12,14 @@ fresh segment data, and mode reads from qBittorrent 5.2.4 (Web API 2.15.1).
 Actual speed-mode and numeric upload-cap changes have only been tested against simulated servers.
 The included systemd unit defaults to dry-run and has not been installed or started.
 
-Validation on 2026-10-10: **270 tests passed**, including authenticated local HTTP
+Validation on 2026-10-10: **289 tests passed**, including authenticated local HTTP
 integration tests for explicit setting, legacy toggling, and both older and
 qBittorrent 5.2 login formats, router timing probes, optional phase alignment,
 stepped upload control, paired own/total parsing, conservative upload windows,
 own-aware shadow safeguards, and adaptive live-control recovery, guarded ramps,
 verified emergency changes, dynamic DOCSIS capacity, channel authentication,
-capacity-change recovery, cautious 8-QAM profiles, modulation emergencies and recovery, and dry-run
+capacity-change recovery, cautious 8-QAM profiles, startup half-budget control,
+modulation emergencies and recovery, and dry-run
 behavior. The systemd user unit
 passed `systemd-analyze --user verify`. A local `.venv` was created with access to
 the system's build tools; the project was installed there in editable mode without
@@ -38,7 +39,7 @@ normal/alternative switching, `strategy = "tiers"` for stepped upload caps, or
 | Mode switching only | `[control]` | `enable_at`, `disable_at`, `min_hold_seconds` |
 | Stepped and adaptive upload | `[tiers]` | `node_capacity_mbps`, `emergency_at`, `emergency_upload_kbps` |
 | Stepped upload only | `[tiers]` | `reserve_percent`, `hysteresis_percent`, `release_seconds`, `bands` |
-| Own-aware control or tier shadow | `[adaptive]` | Own uplink estimate, soft target, recovery/history, ramp size, counter sampling and hypothesized window offset |
+| Own-aware control or tier shadow | `[adaptive]` | Own uplink estimate, soft target, `startup_budget_fraction`, recovery/history, ramp size, counter sampling and hypothesized window offset |
 | Tier shadow only | `[adaptive]` | `shadow_enabled`; ignored when strategy is adaptive |
 | Stepped and adaptive upload only | `[docsis]` | Dynamic SC-QAM capacity, overhead adjustment, assumed symbol rate, observation age, modulation guard and expected channel count |
 | Adaptive upload or tier shadow only | `[docsis]` | `degraded_target_percent`, `degraded_ramp_upload_kbps`, `degraded_ramp_headroom_fraction`, `healthy_hold_seconds` |
@@ -145,11 +146,16 @@ Choose `[control].strategy = "adaptive"` in your private config. The third strat
 uses paired router `own` readings and five-second qBittorrent session-counter
 observations. `--apply` lets it set and verify the normal upload cap. Use
 `config.adaptive.example.toml` as the complete sample. The default model targets
-75%, throttles to 10 KB/s at 80%, and allows small increases after three minutes
-of fresh safe readings and substantial use of the actual cap. Recovery from the
+75%, throttles to 10 KB/s at 80%, and sets an initial cap at half its conservative
+budget on the first safe startup decision. This uses zero own-upload credit and
+can act before upload windows exist. Set `[adaptive].startup_budget_fraction = 0`
+to disable it. Emergency/unsafe startup data still triggers reductions, and the
+startup exception is consumed once per run rather than repeated after errors or
+capacity changes. Later increases require three minutes of fresh safe readings
+and substantial use of the actual cap. Recovery from the
 exact configured emergency cap skips the usage check for its first bounded
 increase, so low emergency throughput cannot keep it stuck. Missing upload
-windows or own readings prevent increases; conservative reductions and emergency
+windows or own readings prevent later increases; conservative reductions and emergency
 throttling still work. The router averaging window remains an explicit assumption.
 
 To compare without selecting adaptive control, keep `strategy = "tiers"` and

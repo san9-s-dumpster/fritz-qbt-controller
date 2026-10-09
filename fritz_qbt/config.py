@@ -139,6 +139,7 @@ def _adaptive(table, tiers, strategy):
         "saturation_fraction": (0.8, 0.01, 1),
         "stats_poll_seconds": (5, 1, 10),
         "window_end_offset_seconds": (0, -300, 0),
+        "startup_budget_fraction": (0.5, 0, 1),
     }
     if set(table) - set(bounds) - {"shadow_enabled"}:
         raise ConfigError("Unknown adaptive setting")

@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock
 
 from fritz_qbt.config import Endpoint, Settings
+from fritz_qbt.adaptive import AdaptiveSettings
 from fritz_qbt.docsis import DocsisSettings, parse_upstream_channels
 from fritz_qbt.errors import TransportError
 from fritz_qbt.fritzbox import Sample
@@ -18,6 +19,7 @@ class ModulationServiceTests(unittest.TestCase):
     def setUp(self):
         endpoint = Endpoint("http://example.invalid", "user", "test-secret")
         self.settings = Settings(endpoint, endpoint, strategy="tiers",
+                                 adaptive=AdaptiveSettings(startup_budget_fraction=0),
                                  docsis=DocsisSettings(modulation_guard=True, expected_upstream_channels=4))
         self.clock = Clock()
         self.fritz = Mock()
