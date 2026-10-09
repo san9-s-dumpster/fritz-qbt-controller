@@ -125,6 +125,21 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             self.load(CONFIG + '[docsis]\ndynamic_capacity=true')
 
+    def test_modulation_guard_is_independent_and_validated(self):
+        self.assertFalse(self.load().docsis.modulation_guard)
+        settings = self.load(CONFIG + '[control]\nstrategy="tiers"\n[docsis]\n'
+                             'modulation_guard=true\nexpected_upstream_channels=4')
+        self.assertTrue(settings.docsis.modulation_guard)
+        self.assertFalse(settings.docsis.dynamic_capacity)
+        self.assertEqual(settings.docsis.expected_upstream_channels, 4)
+        for entry in ('modulation_guard=1', 'expected_upstream_channels=true',
+                      'expected_upstream_channels=-1', 'expected_upstream_channels=65',
+                      'expected_upstream_channels=4.0'):
+            with self.subTest(entry=entry), self.assertRaises(ConfigError):
+                self.load(CONFIG + '[control]\nstrategy="tiers"\n[docsis]\n' + entry)
+        with self.assertRaises(ConfigError):
+            self.load(CONFIG + '[docsis]\nmodulation_guard=true')
+
     def test_invalid_docsis_settings_are_rejected(self):
         for entry in ('dynamic_capacity=1', 'capacity_efficiency=0', 'capacity_efficiency=1.1',
                       'capacity_efficiency=nan', 'default_symbol_rate_ksps=5.12',

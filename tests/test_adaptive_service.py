@@ -1,8 +1,10 @@
 import unittest
+from dataclasses import replace
 from unittest.mock import Mock
 
 from fritz_qbt.adaptive import AdaptiveSettings
 from fritz_qbt.config import Endpoint, Settings
+from fritz_qbt.docsis import DocsisSettings, parse_upstream_channels
 from fritz_qbt.errors import TransportError
 from fritz_qbt.fritzbox import Sample
 from fritz_qbt.qbittorrent import TransferStats
@@ -10,6 +12,7 @@ from fritz_qbt.service import Controller
 from fritz_qbt.tiers import cap_bytes
 from tests.test_service import Clock
 from tests.test_tier_service import FakeTierQbt
+from tests.test_docsis import channels
 
 
 class AdaptiveServiceTests(unittest.TestCase):
@@ -194,3 +197,20 @@ class AdaptiveServiceTests(unittest.TestCase):
         self.assertFalse(self.settings.adaptive.shadow_enabled)
         self.assertTrue(self.poll())
         self.qbt.get_transfer_stats.assert_called_once()
+
+    def test_modulation_recovery_requires_new_upload_window_then_existing_adaptive_delay(self):
+        self.settings = replace(self.settings, docsis=DocsisSettings(modulation_guard=True))
+        self.controller = Controller(self.settings, self.fritz, self.qbt, dry_run=False,
+                                     wall_clock=lambda: self.clock.wall, monotonic=lambda: self.clock.mono)
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("8QAM",) + ("64QAM",) * 3))
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertTrue(self.poll())
+        self.assertEqual(self.qbt.limit, cap_bytes(10))
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("16QAM",) * 4))
+        for minute in range(1, 6):
+            self.advance()
+            self.assertTrue(self.poll())
+            if minute < 5:
+                self.assertEqual(self.qbt.limit, cap_bytes(10))
+        self.assertGreater(self.qbt.limit, cap_bytes(10))
+        self.assertLessEqual(self.qbt.limit - cap_bytes(10), 500_000)

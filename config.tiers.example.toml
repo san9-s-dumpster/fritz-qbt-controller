@@ -69,3 +69,5 @@ dynamic_capacity = false          # Opt in to replacing the fixed node estimate.
 capacity_efficiency = 0.80
 default_symbol_rate_ksps = 5120
 max_sample_age_seconds = 90
+modulation_guard = false          # Optional upload emergency for any SC-QAM channel below 16-QAM.
+expected_upstream_channels = 0    # Or set your known count; 0 learns largest observed count.

@@ -64,6 +64,7 @@ def main(argv=None):
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: stop.set())
         with instance_lock():
+            node_kind = "fallback" if settings.docsis.dynamic_capacity else "estimate"
             log.info("Starting %s; strategy=%s poll=%.0fs phase=%s",
                      "DRY-RUN" if dry_run else "LIVE CONTROL", settings.strategy,
                      settings.poll_seconds, settings.poll_phase_seconds)
@@ -71,19 +72,24 @@ def main(argv=None):
                 log.info("DOCSIS dynamic SC-QAM capacity enabled; fixed node estimate is fallback only; "
                          "efficiency=%.2f assumed symbol rate=%.0f ksymbol/s; OFDMA excluded",
                          settings.docsis.capacity_efficiency, settings.docsis.default_symbol_rate_ksps)
+            if settings.docsis.modulation_guard:
+                log.info("DOCSIS modulation guard enabled: any upstream SC-QAM below 16-QAM => cap=%s; "
+                         "recovery requires all channels >=16-QAM; expected channels=%s",
+                         cap(cap_bytes(settings.tiers.emergency_upload_kbps)),
+                         settings.docsis.expected_upstream_channels or "learned from observations")
             if settings.strategy == "tiers":
-                log.info("Node estimate=%.1f Mbit/s emergency>=%.1f%% cap=%s reserve=%.1fpp release=%.0fs",
-                         settings.tiers.node_capacity_mbps, settings.tiers.emergency_at,
+                log.info("Node %s=%.1f Mbit/s emergency>=%.1f%% cap=%s reserve=%.1fpp release=%.0fs",
+                         node_kind, settings.tiers.node_capacity_mbps, settings.tiers.emergency_at,
                          cap(cap_bytes(settings.tiers.emergency_upload_kbps)), settings.tiers.reserve_percent,
                          settings.tiers.release_seconds)
             elif settings.strategy == "mode":
                 log.info("Enable>=%.1f%% restore<=%.1f%% hold=%.0fs",
                          settings.enable_at, settings.disable_at, settings.min_hold_seconds)
             else:
-                log.info("ADAPTIVE: node estimate=%.1f Mbit/s target=%.1f%% emergency>=%.1f%% cap=%s "
+                log.info("ADAPTIVE: node %s=%.1f Mbit/s target=%.1f%% emergency>=%.1f%% cap=%s "
                          "uplink estimate=%.1f Mbit/s recovery=%.0fs stats=%.0fs "
                          "window end=sample%+.0fs (unverified)",
-                         settings.tiers.node_capacity_mbps, settings.adaptive.target_percent,
+                         node_kind, settings.tiers.node_capacity_mbps, settings.adaptive.target_percent,
                          settings.tiers.emergency_at, cap(cap_bytes(settings.tiers.emergency_upload_kbps)),
                          settings.adaptive.own_connection_mbps, settings.adaptive.recovery_seconds,
                          settings.adaptive.stats_poll_seconds, settings.adaptive.window_end_offset_seconds)

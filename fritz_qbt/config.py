@@ -201,14 +201,21 @@ def load_config(path: Path) -> Settings:
         "default_symbol_rate_ksps": (5120, 160, 5120),
         "max_sample_age_seconds": (90, 1, 300),
     }
-    if set(docsis_table) - set(docsis_bounds) - {"dynamic_capacity"}:
+    if set(docsis_table) - set(docsis_bounds) - {"dynamic_capacity", "modulation_guard", "expected_upstream_channels"}:
         raise ConfigError("Unknown docsis setting")
     dynamic = docsis_table.get("dynamic_capacity", False)
     if not isinstance(dynamic, bool):
         raise ConfigError("docsis.dynamic_capacity must be true or false")
-    if dynamic and strategy == "mode":
-        raise ConfigError("Dynamic DOCSIS capacity requires strategy = tiers or adaptive")
-    docsis = DocsisSettings(dynamic_capacity=dynamic, **{
+    guard = docsis_table.get("modulation_guard", False)
+    if not isinstance(guard, bool):
+        raise ConfigError("docsis.modulation_guard must be true or false")
+    expected = docsis_table.get("expected_upstream_channels", 0)
+    if isinstance(expected, bool) or not isinstance(expected, int) or not 0 <= expected <= 64:
+        raise ConfigError("docsis.expected_upstream_channels must be an integer from 0 to 64")
+    if (dynamic or guard) and strategy == "mode":
+        raise ConfigError("DOCSIS capacity/modulation control requires strategy = tiers or adaptive")
+    docsis = DocsisSettings(dynamic_capacity=dynamic, modulation_guard=guard,
+                           expected_upstream_channels=expected, **{
         key: _number(docsis_table, key, *bound) for key, bound in docsis_bounds.items()
     })
     return Settings(

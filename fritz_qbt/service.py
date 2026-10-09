@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 
 from .errors import ControllerError, LoginBlocked, ProtocolError
 from .policy import Policy
-from .tiers import TierPolicy, LimitDecision
+from .tiers import TierPolicy, LimitDecision, cap_bytes
+from .docsis import ModulationGuard
 from .adaptive import AdaptivePolicy
 from .telemetry import UploadHistory
 from .formatting import cap, rate
@@ -42,6 +43,7 @@ class Controller:
         self._node_capacity = settings.tiers.node_capacity_mbps
         self._capacity_available = True
         self._capacity_changed = False
+        self.modulation_guard = ModulationGuard(settings.docsis.expected_upstream_channels)
 
     def _fresh(self, sample):
         age = self.wall_clock() - sample.timestamp
@@ -72,14 +74,16 @@ class Controller:
             self._channels = None
             log.warning("DOCSIS channels unavailable: %s; no capacity-based increases", exc)
         gross = self._channels.gross_mbps if self._channels is not None else None
-        self._capacity_available = gross is not None
-        capacity = (gross * self.settings.docsis.capacity_efficiency if gross is not None
-                    else min(self._node_capacity, self.settings.tiers.node_capacity_mbps))
-        self._capacity_changed = capacity != self._node_capacity
-        self._node_capacity = capacity
-        if self._capacity_changed or not self._capacity_available or not previous_available:
-            # Old traffic windows must not earn credit using a new denominator.
-            self._reset_upload_recovery()
+        capacity = self._node_capacity
+        if self.settings.docsis.dynamic_capacity:
+            self._capacity_available = gross is not None
+            capacity = (gross * self.settings.docsis.capacity_efficiency if gross is not None
+                        else min(self._node_capacity, self.settings.tiers.node_capacity_mbps))
+            self._capacity_changed = capacity != self._node_capacity
+            self._node_capacity = capacity
+            if self._capacity_changed or not self._capacity_available or not previous_available:
+                # Old traffic windows must not earn credit using a new denominator.
+                self._reset_upload_recovery()
         if self._channels is not None:
             details = ", ".join(
                 f"{ch.channel_id}:{ch.modulation}=" +
@@ -107,11 +111,54 @@ class Controller:
         return (current == 0 or desired <= current or
                 (self._capacity_available and sample.timestamp != self.last_processed))
 
+    def _poll_modulation_emergency(self, reason):
+        self._reset_upload_recovery()
+        if self.qbittorrent.get_mode():
+            raise ProtocolError("Modulation upload control requires normal mode; select it manually before activation")
+        actual = self.qbittorrent.get_upload_limit()
+        emergency = cap_bytes(self.settings.tiers.emergency_upload_kbps)
+        desired = emergency if actual == 0 else min(actual, emergency)
+        log.warning("MODULATION EMERGENCY: %s; actual upload cap=%s decision=%s",
+                    reason, cap(actual), cap(desired))
+        if self._channels is not None:
+            self._fresh_channels()
+        if self.dry_run:
+            if self.settings.strategy == "tiers":
+                self._simulated_limit = desired
+            if desired != actual:
+                log.info("DRY-RUN: would set modulation emergency upload cap=%s", cap(desired))
+            return
+
+        def before_write(observed):
+            if self._channels is not None:
+                self._fresh_channels()
+            # Never raise a user-imposed lower cap during an emergency.
+            return (emergency if observed == 0 else min(observed, emergency)) == desired
+
+        confirmed = self.qbittorrent.ensure_upload_limit(desired, dry_run=False, before_write=before_write)
+        log.info("Observed qBittorrent modulation emergency upload cap=%s%s", cap(confirmed),
+                 " (verified)" if confirmed == desired else " (change deferred)")
+
+    def _poll_success(self):
+        if self.failures:
+            log.info("Polling recovered after %d failed polls", self.failures)
+        self.failures = 0
+        if self._observing_upload():
+            self._sample_upload()
+        return True
+
     def poll_once(self) -> bool:
         self.retry_after = 0
         try:
-            if self.settings.docsis.dynamic_capacity:
+            if self.settings.docsis.dynamic_capacity or self.settings.docsis.modulation_guard:
                 self._read_docsis()
+            if self.settings.docsis.modulation_guard:
+                reason = self.modulation_guard.observe(self._channels)
+                if reason is not None:
+                    # Fresh channel degradation must not wait for a utilization
+                    # sample or upload-counter window, even if those are stale.
+                    self._poll_modulation_emergency(reason)
+                    return self._poll_success()
             sample = self.fritzbox.read_sample()
             age = self._fresh(sample)
             if self.settings.strategy == "adaptive":
@@ -131,12 +178,7 @@ class Controller:
             log.warning("Poll failed (%d consecutive): %s; no further control commands this poll",
                         self.failures, exc)
             return False
-        if self.failures:
-            log.info("Polling recovered after %d failed polls", self.failures)
-        self.failures = 0
-        if self._observing_upload():
-            self._sample_upload()
-        return True
+        return self._poll_success()
 
     def _poll_mode(self, sample, age):
         actual = self.qbittorrent.get_mode()

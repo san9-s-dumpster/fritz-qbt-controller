@@ -1,0 +1,152 @@
+from dataclasses import replace
+import unittest
+from unittest.mock import Mock
+
+from fritz_qbt.config import Endpoint, Settings
+from fritz_qbt.docsis import DocsisSettings, parse_upstream_channels
+from fritz_qbt.errors import TransportError
+from fritz_qbt.fritzbox import Sample
+from fritz_qbt.qbittorrent import TransferStats
+from fritz_qbt.service import Controller
+from fritz_qbt.tiers import cap_bytes
+from tests.test_docsis import channels
+from tests.test_service import Clock
+from tests.test_tier_service import FakeTierQbt
+
+
+class ModulationServiceTests(unittest.TestCase):
+    def setUp(self):
+        endpoint = Endpoint("http://example.invalid", "user", "test-secret")
+        self.settings = Settings(endpoint, endpoint, strategy="tiers",
+                                 docsis=DocsisSettings(modulation_guard=True, expected_upstream_channels=4))
+        self.clock = Clock()
+        self.fritz = Mock()
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("64QAM",) * 3 + ("8QAM",)))
+        self.fritz.read_sample.return_value = Sample(self.clock.wall, 0)
+        self.qbt = FakeTierQbt(self.clock)
+        self.qbt.limit = cap_bytes(2500)
+        self.qbt.get_transfer_stats = Mock(return_value=TransferStats(123456, 0))
+        self.controller = self.make_controller()
+
+    def make_controller(self, dry_run=False):
+        return Controller(self.settings, self.fritz, self.qbt, dry_run=dry_run,
+                          wall_clock=lambda: self.clock.wall, monotonic=lambda: self.clock.mono)
+
+    def poll(self, modulations=None):
+        if modulations is not None:
+            self.fritz.read_channels.return_value = parse_upstream_channels(channels(modulations))
+        self.fritz.read_sample.return_value = Sample(self.clock.wall, 0)
+        return self.controller.poll_once()
+
+    def test_one_bad_channel_overrides_tiers_and_adaptive_without_counter_or_utilization_read(self):
+        for strategy in ("tiers", "adaptive"):
+            self.settings = replace(self.settings, strategy=strategy)
+            self.qbt.limit = cap_bytes(2500)
+            self.controller = self.make_controller()
+            self.fritz.read_sample.side_effect = TransportError("utilization unavailable")
+            def stats():
+                self.assertEqual(self.qbt.limit, cap_bytes(10))
+                raise TransportError("counter unavailable")
+            self.qbt.get_transfer_stats.side_effect = stats
+            with self.subTest(strategy=strategy), self.assertLogs("fritz_qbt", level="WARNING"):
+                self.assertTrue(self.poll())
+            self.assertEqual(self.qbt.limit, cap_bytes(10))
+            self.fritz.read_sample.assert_not_called()
+        self.assertEqual(self.qbt.commands, [])
+
+    def test_dry_run_changes_neither_limits_nor_mode(self):
+        self.controller = self.make_controller(dry_run=True)
+        with self.assertLogs("fritz_qbt", level="INFO") as logs:
+            self.assertTrue(self.poll())
+        self.assertEqual(self.qbt.cap_commands + self.qbt.commands, [])
+        self.assertEqual(self.qbt.limit, cap_bytes(2500))
+        self.assertIn("DRY-RUN: would set modulation emergency", "\n".join(logs.output))
+
+    def test_repeated_degraded_polls_do_not_repeat_cap_commands(self):
+        for _ in range(5):
+            with self.assertLogs("fritz_qbt", level="WARNING"):
+                self.assertTrue(self.poll())
+            self.clock.advance(60)
+        self.assertEqual(self.qbt.cap_commands, [cap_bytes(10)])
+
+    def test_existing_lower_cap_is_preserved(self):
+        self.qbt.limit = 1024
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertTrue(self.poll())
+        self.assertEqual(self.qbt.cap_commands, [])
+        self.assertEqual(self.qbt.limit, 1024)
+
+    def test_unlimited_upload_is_reduced_to_emergency(self):
+        self.qbt.limit = 0
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertTrue(self.poll())
+        self.assertEqual(self.qbt.limit, cap_bytes(10))
+
+    def test_external_lower_cap_at_prewrite_is_never_raised(self):
+        original = self.qbt.ensure_upload_limit
+        def changed(*args, **kwargs):
+            self.qbt.limit = 1024
+            return original(*args, **kwargs)
+        self.qbt.ensure_upload_limit = changed
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertTrue(self.poll())
+        self.assertEqual(self.qbt.limit, 1024)
+        self.assertEqual(self.qbt.cap_commands, [])
+
+    def test_missing_or_unknown_data_cannot_release_an_emergency(self):
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertTrue(self.poll())
+        for kind in ("missing", "unknown", "incomplete"):
+            self.clock.advance(300)
+            if kind == "missing":
+                self.fritz.read_channels.side_effect = TransportError("unavailable")
+            else:
+                self.fritz.read_channels.side_effect = None
+                self.fritz.read_channels.return_value = parse_upstream_channels(channels(
+                    ("unknown",) * 4 if kind == "unknown" else ("64QAM",) * 3))
+            with self.subTest(kind=kind), self.assertLogs("fritz_qbt", level="WARNING"):
+                self.assertTrue(self.poll())
+            self.assertEqual(self.qbt.limit, cap_bytes(10))
+        self.assertEqual(self.qbt.cap_commands, [cap_bytes(10)])
+
+    def test_guard_alone_keeps_static_capacity_and_normal_release_delay(self):
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertTrue(self.poll())
+        for seconds, expected_kbps in ((60, 10), (120, 10), (60, 2500)):
+            self.clock.advance(seconds)
+            self.assertTrue(self.poll(("16QAM",) * 4))
+            self.assertEqual(self.qbt.limit, cap_bytes(expected_kbps))
+        self.assertEqual(self.qbt.cap_commands, [cap_bytes(10), cap_bytes(2500)])
+        self.assertEqual(self.controller._node_capacity, 80)
+
+    def test_regression_restarts_the_recovery_delay(self):
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertTrue(self.poll())
+        self.clock.advance(60)
+        self.assertTrue(self.poll(("16QAM",) * 4))
+        self.clock.advance(120)
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertTrue(self.poll(("4QAM",) + ("64QAM",) * 3))
+        for second in (60, 120):
+            self.clock.advance(second)
+            self.assertTrue(self.poll(("16QAM",) * 4))
+            self.assertEqual(self.qbt.limit, cap_bytes(10))
+        self.clock.advance(60)
+        self.assertTrue(self.poll(("16QAM",) * 4))
+        self.assertEqual(self.qbt.limit, cap_bytes(2500))
+
+    def test_alternative_mode_is_not_changed_to_enforce_the_guard(self):
+        self.qbt.mode = True
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertFalse(self.poll())
+        self.assertEqual(self.qbt.cap_commands + self.qbt.commands, [])
+
+    def test_channel_age_is_rechecked_before_an_emergency_write(self):
+        original = self.qbt.ensure_upload_limit
+        def delayed(*args, **kwargs):
+            self.clock.advance(91)
+            return original(*args, **kwargs)
+        self.qbt.ensure_upload_limit = delayed
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertFalse(self.poll())
+        self.assertEqual(self.qbt.cap_commands, [])

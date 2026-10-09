@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from fritz_qbt.docsis import parse_upstream_channels
+from fritz_qbt.docsis import ModulationGuard, parse_upstream_channels
 from fritz_qbt.errors import AuthenticationError, HttpStatus, ProtocolError
 from fritz_qbt.fritzbox import FritzBox
 from tests.test_fritzbox import session
@@ -98,7 +98,8 @@ class ChannelAuthenticationTests(unittest.TestCase):
         self.assertNotIn("query", call.kwargs)
 
     def test_http_denial_or_login_page_renews_only_once(self):
-        for denied in (HttpStatus(403), b'{"pid":"login"}', b'{"sid":"0000000000000000"}'):
+        for denied in (HttpStatus(403), b'{"pid":"login"}', b'{"sid":"0000000000000000"}',
+                       b'<html><form id="loginForm"></form></html>'):
             http = Mock()
             http.request.side_effect = [denied, session(), session("abcdef0123456789"),
                                         json.dumps(channels()).encode()]
@@ -122,3 +123,29 @@ class ChannelAuthenticationTests(unittest.TestCase):
         client._sid = "0123456789abcdef"
         with self.assertRaises(ProtocolError):
             client.read_channels()
+
+
+class ModulationGuardTests(unittest.TestCase):
+    def test_one_low_channel_triggers_even_if_other_channels_are_healthy(self):
+        for modulation in ("8QAM", "4QAM", "QPSK", "BPSK"):
+            snapshot = parse_upstream_channels(channels(("64QAM", "32QAM", "16QAM", modulation)))
+            with self.subTest(modulation=modulation):
+                self.assertIn("low upstream modulation", ModulationGuard().observe(snapshot))
+
+    def test_all_channels_at_16_or_better_are_required_for_recovery(self):
+        guard = ModulationGuard(4)
+        self.assertIsNone(guard.observe(parse_upstream_channels(channels(("16QAM", "32QAM", "64QAM", "16QAM")))))
+        self.assertIn("unknown", guard.observe(parse_upstream_channels(channels(("unknown",) * 4))))
+        self.assertIn("incomplete", guard.observe(parse_upstream_channels(channels(("64QAM",) * 3))))
+        self.assertIn("unavailable", guard.observe(None))
+
+    def test_a_disappearing_channel_is_not_treated_as_recovery(self):
+        guard = ModulationGuard()
+        self.assertIsNotNone(guard.observe(parse_upstream_channels(channels(("4QAM",) + ("64QAM",) * 3))))
+        self.assertIn("incomplete", guard.observe(parse_upstream_channels(channels(("64QAM",) * 3))))
+        self.assertIsNone(guard.observe(parse_upstream_channels(channels(("16QAM",) * 4))))
+
+    def test_modulation_guard_does_not_require_symbol_rates(self):
+        snapshot = parse_upstream_channels(channels(rate="invalid"))
+        self.assertIsNone(snapshot.gross_mbps)
+        self.assertIsNone(ModulationGuard().observe(snapshot))

@@ -163,6 +163,76 @@ def clients(state):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_cli_adaptive_docsis_config_dry_run_queries_channels_without_writes(self):
+        with fake_server() as state, tempfile.TemporaryDirectory() as tmp:
+            state.docsis = channels(("8QAM",) + ("64QAM",) * 3)
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                f'[fritzbox]\nurl="{state.base_url}/router"\nusername="router & user"\n'
+                'password_env="TEST_FRITZ_PASSWORD"\n'
+                f'[qbittorrent]\nurl="{state.base_url}/qbt"\nusername="admin & user"\n'
+                'password_env="TEST_QBT_PASSWORD"\n[control]\nstrategy="adaptive"\n'
+                '[docsis]\ndynamic_capacity=true\nmodulation_guard=true\nexpected_upstream_channels=4\n',
+                encoding="utf-8",
+            )
+            with patch.dict("os.environ", {"TEST_FRITZ_PASSWORD": "1example!",
+                                           "TEST_QBT_PASSWORD": "test secret & +", "XDG_RUNTIME_DIR": tmp}), \
+                 patch("fritz_qbt.__main__.signal.signal"), patch("fritz_qbt.__main__.logging.basicConfig"), \
+                 self.assertLogs("fritz_qbt", level="INFO") as logs:
+                self.assertEqual(main(["--config", str(path), "--dry-run", "--once"]), 0)
+            self.assertEqual(state.upload_changes + state.changes, [])
+            self.assertIn(("POST", "/router/data.lua"), state.events)
+            output = "\n".join(logs.output)
+            self.assertIn("ADAPTIVE: node fallback=", output)
+            self.assertIn("MODULATION EMERGENCY", output)
+            self.assertIn("DRY-RUN: would set modulation emergency", output)
+            for secret in ("1example!", "fake-session", "0123456789abcdef", "test secret & +"):
+                self.assertNotIn(secret, output)
+
+    def test_real_http_modulation_emergency_dry_run_live_and_delayed_recovery(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state)
+            settings = replace(settings, strategy="tiers", docsis=DocsisSettings(
+                dynamic_capacity=True, modulation_guard=True, expected_upstream_channels=4))
+            clock = Clock()
+            state.upload_limit = 2499584
+            state.docsis = channels(("64QAM",) * 3 + ("4QAM",))
+            state.sample = segment([0], last=1)  # Stale utilization must not prevent a channel emergency.
+            controller = Controller(settings, fritz, qbt,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            with self.assertLogs("fritz_qbt", level="WARNING"):
+                self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [])
+            controller = Controller(settings, fritz, qbt, dry_run=False,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            with self.assertLogs("fritz_qbt", level="WARNING"):
+                self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [9216])
+            self.assertNotIn(("GET", "/router/api/v0/monitor/segment/0"), state.events)
+            for elapsed, expected in ((60, 9216), (120, 9216), (60, 2499584)):
+                clock.advance(elapsed)
+                state.docsis = channels(("16QAM",) * 4)
+                state.sample = segment([0], last=clock.wall)
+                self.assertTrue(controller.poll_once())
+                self.assertEqual(state.upload_limit, expected)
+            self.assertEqual(state.upload_changes, [9216, 2499584])
+            self.assertEqual(state.changes, [])
+            self.assertFalse(any("Download" in path for _, path in state.events))
+
+    def test_real_http_channel_failure_cannot_release_modulation_emergency(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state)
+            settings = replace(settings, strategy="adaptive", docsis=DocsisSettings(modulation_guard=True))
+            state.docsis_status = 500
+            state.upload_limit = 0
+            controller = Controller(settings, fritz, qbt, dry_run=False)
+            for _ in range(2):
+                with self.assertLogs("fritz_qbt", level="WARNING"):
+                    self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [9216])
+            self.assertEqual(state.changes, [])
+            self.assertFalse(any("Download" in path for _, path in state.events))
+
     def test_real_http_channel_query_reuses_sid_and_reports_partial_capacity(self):
         with fake_server() as state:
             _, fritz, _ = clients(state)

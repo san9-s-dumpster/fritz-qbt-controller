@@ -183,7 +183,15 @@ class FritzBox:
                 if attempt:
                     raise AuthenticationError("FRITZ!Box channel access denied after login") from None
                 continue
-            body = parse_json(raw)
+            try:
+                body = parse_json(raw)
+            except ProtocolError:
+                # Treat a returned login HTML page like a login JSON response.
+                # This POST is a read-only query, so renew/retry it once.
+                if raw.lstrip().startswith(b"<") and b"login" in raw.lower():
+                    body = {"pid": "login"}
+                else:
+                    raise
             if isinstance(body, dict) and (body.get("pid") == "login" or body.get("sid") == ZERO_SID):
                 self._sid = None
                 if attempt:
