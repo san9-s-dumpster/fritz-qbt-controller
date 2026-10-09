@@ -94,11 +94,11 @@ class Controller:
                 for ch in self._channels.channels
             )
             log.info("DOCSIS: SC-QAM [%s] gross=%s model=%.2f Mbit/s efficiency=%.2f "
-                     "assumed_symbol_rates=%d OFDMA=%d (excluded; estimate is SC-QAM only)%s",
+                     "assumed_symbol_rates=%d%s (estimate is SC-QAM only)%s",
                      details, "unavailable" if gross is None else f"{gross:.2f} Mbit/s",
                      capacity, self.settings.docsis.capacity_efficiency,
                      sum(ch.symbol_rate_assumed for ch in self._channels.channels),
-                     self._channels.ofdma_count,
+                     " OFDMA=0" if self._channels.ofdma_count == 0 else "",
                      " (capacity unavailable; no increases)" if not self._capacity_available else "")
 
     def _fresh_channels(self):
