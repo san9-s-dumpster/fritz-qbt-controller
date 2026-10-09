@@ -1,7 +1,7 @@
 from dataclasses import replace
 import unittest
 
-from fritz_qbt.adaptive import AdaptivePolicy, AdaptiveSettings
+from fritz_qbt.adaptive import AdaptivePolicy, AdaptiveSettings, AdaptiveProfile
 from fritz_qbt.fritzbox import Sample
 from fritz_qbt.telemetry import UploadWindow
 from fritz_qbt.tiers import TierSettings, cap_bytes
@@ -174,3 +174,48 @@ class AdaptivePolicyTests(unittest.TestCase):
                                    current=cap_bytes(2400), now=now)
         self.assertLessEqual(decision.upload_bytes - cap_bytes(2400),
                              (decision.budget_bytes - cap_bytes(2400)) * 0.25)
+
+    def test_cautious_profile_uses_lower_target_for_budget_and_reduction(self):
+        profile = AdaptiveProfile(70, 250, 0.125)
+        decision = self.policy.decide(Sample(1000, 20, 0), 0, None, 0,
+                                      node_capacity_mbps=64, profile=profile)
+        self.assertEqual(decision.budget_bytes, cap_bytes(4000))
+        self.assertGreater(decision.upload_bytes, cap_bytes(300))
+        self.policy.reset()
+        decision = self.policy.decide(Sample(1000, 72, 30), cap_bytes(2500),
+                                      UploadWindow(3_000_000, 60, 60), 0, profile=profile)
+        self.assertLess(decision.upload_bytes, cap_bytes(2500))
+        self.assertIn("above soft target", decision.reason)
+
+    def test_cautious_ramp_obeys_absolute_and_headroom_bounds(self):
+        profile = AdaptiveProfile(70, 250, 0.125)
+        for total, own, current in ((40, 20, cap_bytes(2500)), (42, 0, cap_bytes(2000))):
+            self.policy.reset()
+            for now in (0, 60, 120, 180):
+                decision = self.policy.decide(Sample(1000 + now, total, own), current,
+                                              UploadWindow(2_450_000, 60, 60), now, profile=profile)
+            with self.subTest(total=total):
+                self.assertGreater(decision.upload_bytes, current)
+                self.assertLessEqual(decision.upload_bytes - current, 250_000)
+                self.assertLessEqual(decision.upload_bytes - current,
+                                     (decision.budget_bytes - current) * 0.125)
+
+    def test_profile_never_relaxes_stricter_custom_normal_settings(self):
+        self.policy = AdaptivePolicy(replace(self.settings, target_percent=65, ramp_upload_kbps=100,
+                                             ramp_headroom_fraction=0.1), TierSettings())
+        profile = AdaptiveProfile(70, 250, 0.125)
+        current = cap_bytes(2000)
+        for now in (0, 60, 120, 180):
+            decision = self.policy.decide(Sample(1000 + now, 40, 20), current,
+                                          UploadWindow(2_450_000, 60, 60), now, profile=profile)
+        self.assertEqual(decision.budget_bytes, cap_bytes(4500))
+        self.assertLessEqual(decision.upload_bytes - current, 100_000)
+
+    def test_duplicate_sample_can_reduce_for_new_profile_but_cannot_increase(self):
+        sample = Sample(1000, 50, 0)
+        self.policy.decide(sample, cap_bytes(2500), None, 0)
+        reduced = self.policy.decide(sample, cap_bytes(2500), None, 60,
+                                     profile=AdaptiveProfile(70, 250, 0.125))
+        self.assertEqual(reduced.upload_bytes, cap_bytes(2000))
+        relaxed = self.policy.decide(sample, reduced.upload_bytes, None, 120)
+        self.assertEqual(relaxed.upload_bytes, reduced.upload_bytes)

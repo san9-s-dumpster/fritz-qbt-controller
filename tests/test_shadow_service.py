@@ -5,12 +5,14 @@ from unittest.mock import Mock
 
 from fritz_qbt.adaptive import AdaptiveDecision, AdaptiveSettings
 from fritz_qbt.config import Endpoint, Settings
+from fritz_qbt.docsis import DocsisSettings, parse_upstream_channels
 from fritz_qbt.errors import TransportError
 from fritz_qbt.fritzbox import Sample
 from fritz_qbt.qbittorrent import TransferStats
 from fritz_qbt.service import Controller
 from fritz_qbt.tiers import cap_bytes
 from tests.test_service import Clock
+from tests.test_docsis import channels
 from tests.test_tier_service import FakeTierQbt
 
 
@@ -140,3 +142,17 @@ class ShadowServiceTests(unittest.TestCase):
         self.controller.settings = replace(self.settings, adaptive=AdaptiveSettings())
         self.assertTrue(self.poll())
         self.qbt.get_transfer_stats.assert_not_called()
+
+    def test_8qam_changes_shadow_profile_while_tiers_keep_own_rules(self):
+        self.controller.settings = replace(self.settings, docsis=DocsisSettings(modulation_guard=True))
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("8QAM",) + ("64QAM",) * 3))
+        self.controller.adaptive_policy.decide = Mock(wraps=self.controller.adaptive_policy.decide)
+        self.controller.dry_run = False
+        self.prime()
+        with self.assertLogs("fritz_qbt", level="INFO") as logs:
+            self.assertTrue(self.poll())
+        profile = self.controller.adaptive_policy.decide.call_args.args[-1]
+        self.assertEqual((profile.target_percent, profile.ramp_upload_kbps, profile.ramp_headroom_fraction),
+                         (70, 250, 0.125))
+        self.assertIn("SHADOW ONLY (window unverified): profile=cautious", "\n".join(logs.output))
+        self.assertEqual(self.qbt.cap_commands, [cap_bytes(1500)])

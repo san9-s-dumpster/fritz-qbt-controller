@@ -69,6 +69,10 @@ dynamic_capacity = false          # Opt in to replacing the fixed node estimate.
 capacity_efficiency = 0.80
 default_symbol_rate_ksps = 5120
 max_sample_age_seconds = 90
-modulation_guard = false          # Optional 8-QAM ceiling and <=4-QAM upload emergency.
-degraded_upload_kbps = 300        # Decimal KB/s ceiling with 8-QAM; ignored when the guard is disabled.
+modulation_guard = false          # 8-QAM cautious profile; <=4-QAM/unknown channel health uses emergency.
+# CAUTIOUS PROFILE — adaptive control or tier shadow only; effective values never exceed normal settings.
+degraded_target_percent = 70
+degraded_ramp_upload_kbps = 250       # Maximum increase per fresh sample; no fixed 8-QAM upload ceiling.
+degraded_ramp_headroom_fraction = 0.125
+healthy_hold_seconds = 180           # All expected SC-QAM channels >=16-QAM before normal profile returns.
 expected_upstream_channels = 0    # Or set your known count; 0 learns largest observed count.

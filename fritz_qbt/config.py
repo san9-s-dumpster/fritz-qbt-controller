@@ -197,11 +197,16 @@ def load_config(path: Path) -> Settings:
     adaptive = _adaptive(adaptive_table, tiers, strategy)
     docsis_table = data.get("docsis", {})
     docsis_bounds = {
-        "degraded_upload_kbps": (300, 1.024, 1_000_000),
+        "degraded_target_percent": (70, 0.01, 100),
+        "degraded_ramp_upload_kbps": (250, 1.024, 1_000_000),
+        "degraded_ramp_headroom_fraction": (0.125, 0.01, 1),
+        "healthy_hold_seconds": (180, 0, 86400),
         "capacity_efficiency": (0.8, 0.01, 1),
         "default_symbol_rate_ksps": (5120, 160, 5120),
         "max_sample_age_seconds": (90, 1, 300),
     }
+    if "degraded_upload_kbps" in docsis_table:
+        raise ConfigError("docsis.degraded_upload_kbps is obsolete; remove it and use degraded_target_percent and degraded_ramp_upload_kbps")
     if set(docsis_table) - set(docsis_bounds) - {"dynamic_capacity", "modulation_guard", "expected_upstream_channels"}:
         raise ConfigError("Unknown docsis setting")
     dynamic = docsis_table.get("dynamic_capacity", False)
@@ -219,8 +224,9 @@ def load_config(path: Path) -> Settings:
                            expected_upstream_channels=expected, **{
         key: _number(docsis_table, key, *bound) for key, bound in docsis_bounds.items()
     })
-    if guard and cap_bytes(docsis.degraded_upload_kbps) <= cap_bytes(tiers.emergency_upload_kbps):
-        raise ConfigError("docsis.degraded_upload_kbps must exceed tiers.emergency_upload_kbps")
+    if (guard and (strategy == "adaptive" or adaptive.shadow_enabled)
+            and adaptive.cap_step_kbps > min(adaptive.ramp_upload_kbps, docsis.degraded_ramp_upload_kbps)):
+        raise ConfigError("adaptive.cap_step_kbps must not exceed the degraded ramp_upload_kbps")
     return Settings(
         _endpoint(data.get("fritzbox", {}), "FRITZ", path.parent),
         _endpoint(data.get("qbittorrent", {}), "QBT", path.parent),

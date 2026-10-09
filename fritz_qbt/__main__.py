@@ -15,7 +15,7 @@ from .fritzbox import FritzBox
 from .http import HttpClient
 from .qbittorrent import QBittorrent
 from .service import Controller
-from .formatting import cap
+from .formatting import cap, rate
 from .tiers import cap_bytes
 
 
@@ -73,9 +73,13 @@ def main(argv=None):
                          "efficiency=%.2f assumed symbol rate=%.0f ksymbol/s; OFDMA excluded",
                          settings.docsis.capacity_efficiency, settings.docsis.default_symbol_rate_ksps)
             if settings.docsis.modulation_guard:
-                log.info("DOCSIS modulation guard enabled: 8-QAM ceiling=%s; <=4-QAM emergency=%s; "
-                         "increases after sustained improvement; expected channels=%s",
-                         cap(cap_bytes(settings.docsis.degraded_upload_kbps)),
+                log.info("DOCSIS modulation guard enabled: 8-QAM cautious adaptive target=%.1f%% "
+                         "ramp<=%s headroom_fraction=%.3f healthy_hold=%.0fs; <=4-QAM emergency=%s; "
+                         "expected channels=%s",
+                         min(settings.adaptive.target_percent, settings.docsis.degraded_target_percent),
+                         rate(min(settings.adaptive.ramp_upload_kbps, settings.docsis.degraded_ramp_upload_kbps) * 1000),
+                         min(settings.adaptive.ramp_headroom_fraction, settings.docsis.degraded_ramp_headroom_fraction),
+                         settings.docsis.healthy_hold_seconds,
                          cap(cap_bytes(settings.tiers.emergency_upload_kbps)),
                          settings.docsis.expected_upstream_channels or "learned from observations")
             if settings.strategy == "tiers":

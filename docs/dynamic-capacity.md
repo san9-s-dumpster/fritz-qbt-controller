@@ -10,7 +10,10 @@ capacity_efficiency = 0.80
 default_symbol_rate_ksps = 5120
 max_sample_age_seconds = 90
 modulation_guard = true
-degraded_upload_kbps = 300
+degraded_target_percent = 70
+degraded_ramp_upload_kbps = 250
+degraded_ramp_headroom_fraction = 0.125
+healthy_hold_seconds = 180
 expected_upstream_channels = 4
 ```
 
@@ -92,25 +95,33 @@ Restart your manually launched controller after changing its code/config.
 `modulation_guard = true` works with stepped or adaptive upload control,
 independently of `dynamic_capacity`:
 
-| Worst observed SC-QAM state | Upload upper bound |
+| Worst observed SC-QAM state | Upload behavior |
 | --- | --- |
-| All expected channels ≥16-QAM | Normal utilization policy |
-| At least one 8-QAM, all others ≥8-QAM | `[docsis].degraded_upload_kbps`, default 300 decimal KB/s |
+| All expected channels ≥16-QAM | Normal adaptive profile after the healthy hold |
+| At least one 8-QAM, all others ≥8-QAM | Cautious adaptive profile; budget based on capacity and background traffic |
 | At least one 4-QAM/QPSK or BPSK | `[tiers].emergency_upload_kbps`, default 10 decimal KB/s |
 | Missing, incomplete or unknown channel health | Emergency cap |
 
-300 KB/s is a conservative policy choice (2.4 Mbit/s), not a measured capacity
-of an 8-QAM channel. The ceiling is combined with utilization/headroom control;
-it does not raise a stricter cap or override a total-utilization emergency.
-qBittorrent stores whole KiB/s, so 300 KB/s rounds down to 292 KiB/s and 10 KB/s
-to 9 KiB/s. Recovery rules apply before increasing an already lower cap. The
+Cautious adaptive control (including tier shadow comparisons) uses a 70% soft
+utilization target, a maximum increase of 250 decimal KB/s per fresh sample, and
+at most 12.5% of remaining estimated headroom per increase. The actual settings
+are the smaller of these `[docsis]` values and the normal `[adaptive]` values,
+so stricter custom normal settings remain stricter. The capacity estimate already
+includes each channel's modulation loss; there is no fixed 8-QAM upload ceiling.
+For example, a 64 Mbit/s model with 20% estimated background traffic gives a
+4.0 MB/s budget at a 70% target, before recovery/ramp checks and rounding.
+Ordinary stepped control retains its bands and capacity-based headroom calculation;
+the cautious profile settings only affect adaptive control and shadow proposals.
+Total utilization at or above `[tiers].emergency_at` still overrides the profile.
+qBittorrent stores whole KiB/s, so 10 KB/s rounds down to 9 KiB/s. The
 controller never changes download limits or switches to the alternative profile.
 As with other numeric upload control, qBittorrent must be in normal mode.
 
-The 4-QAM emergency takes priority over utilization and counter windows. Fresh
-8-QAM also tightens upload to its ceiling even when segment utilization is
-unavailable, stale or repeating. With unavailable utilization this fallback only
-reduces the observed cap; the poll still reports failure and uses error backoff.
+The 4-QAM emergency takes priority over utilization and counter windows.
+8-QAM uses the utilization policy: reductions apply immediately when fresh data
+requires them, while unavailable/stale utilization preserves the current cap
+and uses error backoff. Duplicate utilization cannot authorize increases; a new
+cautious profile or capacity loss may still authorize a reduction.
 The final write rechecks observation age and the
 current qBittorrent cap; it cannot raise an externally lowered cap. Applied caps
 are verified and already correct limits are not sent again.
@@ -125,14 +136,24 @@ on process restart; a configured count avoids incomplete startup tables being
 mistaken for complete ones. Legitimate changes to the bonded channel count may
 require adjusting the configuration or restarting.
 
-Every improvement in guard level (emergency→8-QAM ceiling or ceiling→healthy)
-restarts the normal policy's increase wait. Stepped increases use
-`[tiers].release_seconds` (default 180). Adaptive increases use
-`[adaptive].recovery_seconds` (default 180), then ramp gradually. Existing valid
-counter windows are retained for an 8-QAM ceiling; an emergency, data failure or
-changed capacity discards them, so adaptive recovery also needs a new usable
-window. Reductions apply immediately at the next poll. There is no second,
-modulation-specific hold timer. Renewed degradation or a missing channel reading
-clears recovery again. The safeguard concerns DOCSIS
+Transitions between emergency, 8-QAM and healthy observations restart the policy's
+increase wait. Repeated stable 8-QAM observations do not restart it: upload can
+increase within the cautious profile after `[adaptive].recovery_seconds` (default
+180). The usual usage check applies, with the existing emergency-cap recovery
+exemption. Stepped increases retain `[tiers].release_seconds` (default 180).
+
+After degradation, the cautious adaptive profile remains until every expected
+SC-QAM channel has been at least 16-QAM for `[docsis].healthy_hold_seconds`
+(default 180). Renewed degradation, observation gaps or failed data reads restart
+the healthy hold. This hold runs alongside upload recovery; restoring the normal
+profile does not restart the upload-recovery timer again. Existing valid windows
+are retained when only the profile changes. An emergency, data failure or changed
+capacity discards them, so adaptive recovery may need extra time to collect a new
+usable window. `healthy_hold_seconds = 0` removes the modulation stabilization
+hold but does not remove the adaptive recovery checks.
+
+The former `degraded_upload_kbps` key has been removed. Older configs must delete
+it and use the new profile keys above; config validation gives a migration error
+instead of silently applying different behavior. The safeguard concerns DOCSIS
 3.0 SC-QAM channels; OFDMA has different profiles and is not checked against
 this 16-QAM threshold.

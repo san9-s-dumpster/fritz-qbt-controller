@@ -132,7 +132,10 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(settings.docsis.modulation_guard)
         self.assertFalse(settings.docsis.dynamic_capacity)
         self.assertEqual(settings.docsis.expected_upstream_channels, 4)
-        self.assertEqual(settings.docsis.degraded_upload_kbps, 300)
+        self.assertEqual(settings.docsis.degraded_target_percent, 70)
+        self.assertEqual(settings.docsis.degraded_ramp_upload_kbps, 250)
+        self.assertEqual(settings.docsis.degraded_ramp_headroom_fraction, 0.125)
+        self.assertEqual(settings.docsis.healthy_hold_seconds, 180)
         for entry in ('modulation_guard=1', 'expected_upstream_channels=true',
                       'expected_upstream_channels=-1', 'expected_upstream_channels=65',
                       'expected_upstream_channels=4.0'):
@@ -145,19 +148,23 @@ class ConfigTests(unittest.TestCase):
         for entry in ('dynamic_capacity=1', 'capacity_efficiency=0', 'capacity_efficiency=1.1',
                       'capacity_efficiency=nan', 'default_symbol_rate_ksps=5.12',
                       'default_symbol_rate_ksps=5120000', 'max_sample_age_seconds=0', 'unknown=1',
-                      'degraded_upload_kbps=0', 'degraded_upload_kbps=true', 'degraded_upload_kbps=nan'):
+                      'degraded_target_percent=0', 'degraded_target_percent=101',
+                      'degraded_ramp_upload_kbps=0', 'degraded_ramp_headroom_fraction=0',
+                      'degraded_ramp_headroom_fraction=1.1', 'healthy_hold_seconds=-1',
+                      'healthy_hold_seconds=true', 'degraded_target_percent=nan'):
             with self.subTest(entry=entry), self.assertRaises(ConfigError):
                 self.load(CONFIG + '[control]\nstrategy="adaptive"\n[docsis]\n' + entry)
 
-    def test_degraded_ceiling_must_exceed_emergency_when_guard_enabled(self):
-        for ceiling in (9, 10):
-            with self.subTest(ceiling=ceiling), self.assertRaises(ConfigError):
-                self.load(CONFIG + f'[control]\nstrategy="tiers"\n[docsis]\n'
-                          f'modulation_guard=true\ndegraded_upload_kbps={ceiling}')
-        settings = self.load(CONFIG + '[control]\nstrategy="tiers"\n[docsis]\n'
-                             'modulation_guard=true\ndegraded_upload_kbps=200')
-        self.assertEqual(settings.docsis.degraded_upload_kbps, 200)
-        self.load(CONFIG + '[control]\nstrategy="tiers"\n[docsis]\ndegraded_upload_kbps=9')
+    def test_obsolete_8qam_cap_has_clear_migration_error(self):
+        with self.assertRaisesRegex(ConfigError, "degraded_upload_kbps is obsolete"):
+            self.load(CONFIG + '[control]\nstrategy="adaptive"\n[docsis]\ndegraded_upload_kbps=300')
+
+    def test_cautious_ramp_must_fit_adaptive_step_when_active(self):
+        with self.assertRaisesRegex(ConfigError, "degraded ramp"):
+            self.load(CONFIG + '[control]\nstrategy="adaptive"\n[docsis]\n'
+                      'modulation_guard=true\ndegraded_ramp_upload_kbps=10')
+        self.load(CONFIG + '[control]\nstrategy="tiers"\n[docsis]\n'
+                  'modulation_guard=true\ndegraded_ramp_upload_kbps=10')
 
     def test_rejects_equal_or_reversed_hysteresis(self):
         for low in (60, 70):

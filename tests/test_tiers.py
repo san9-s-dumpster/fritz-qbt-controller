@@ -74,12 +74,3 @@ class TierTests(unittest.TestCase):
     def test_zero_release_delay_is_supported(self):
         policy = TierPolicy(replace(self.settings, release_seconds=0))
         self.assertEqual(policy.decide(0, cap_bytes(10), 0).upload_bytes, cap_bytes(2500))
-
-    def test_ceiling_combines_with_headroom_and_delayed_release(self):
-        ceiling = cap_bytes(300)
-        self.assertEqual(self.policy.decide(0, 0, 0, upload_ceiling=ceiling).upload_bytes, ceiling)
-        current = cap_bytes(10)
-        self.assertEqual(self.policy.decide(0, current, 60, upload_ceiling=ceiling).upload_bytes, current)
-        self.assertEqual(self.policy.decide(0, current, 240, upload_ceiling=ceiling).upload_bytes, ceiling)
-        self.assertEqual(self.policy.target(70, upload_ceiling=ceiling).upload_bytes, cap_bytes(100))
-        self.assertEqual(self.policy.target(80, upload_ceiling=ceiling).upload_bytes, cap_bytes(10))

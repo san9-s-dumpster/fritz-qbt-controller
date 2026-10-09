@@ -24,6 +24,13 @@ class AdaptiveSettings:
 
 
 @dataclass(frozen=True)
+class AdaptiveProfile:
+    target_percent: float
+    ramp_upload_kbps: float
+    ramp_headroom_fraction: float
+
+
+@dataclass(frozen=True)
 class AdaptiveDecision:
     upload_bytes: int
     credited_percent: float
@@ -55,7 +62,15 @@ class AdaptivePolicy:
     def reset_recovery(self):
         self._safe_since = None
 
-    def decide(self, sample, current, window, now, node_capacity_mbps=None, upload_ceiling=None):
+    def _budget(self, background, node_bytes, target):
+        available = max(0, target - background) / 100 * node_bytes
+        personal = self.settings.own_connection_mbps * 1_000_000 / 8 * self.settings.uplink_fraction
+        return self._quantize(min(available, personal, 2_147_483_647))
+
+    def decide(self, sample, current, window, now, node_capacity_mbps=None, profile=None):
+        target = min(self.settings.target_percent, profile.target_percent) if profile else self.settings.target_percent
+        ramp_kbps = min(self.settings.ramp_upload_kbps, profile.ramp_upload_kbps) if profile else self.settings.ramp_upload_kbps
+        ramp_fraction = min(self.settings.ramp_headroom_fraction, profile.ramp_headroom_fraction) if profile else self.settings.ramp_headroom_fraction
         capacity = self.tiers.node_capacity_mbps if node_capacity_mbps is None else node_capacity_mbps
         node_bytes = capacity * 1_000_000 / 8
         own = sample.own_upstream_percent
@@ -65,16 +80,19 @@ class AdaptivePolicy:
 
         if self._last_timestamp is not None and sample.timestamp <= self._last_timestamp:
             self._safe_since = None
+            background = max([background] + [value for _, value in self._background])
+            budget = self._budget(background, node_bytes, target)
             if sample.upstream_percent >= self.tiers.emergency_at:
                 emergency = cap_bytes(self.tiers.emergency_upload_kbps)
                 proposed = emergency if current == 0 else min(current, emergency)
                 self._last_proposed = proposed
                 return AdaptiveDecision(proposed, credit, background, emergency, "emergency total utilization")
-            if upload_ceiling is not None and (current == 0 or current > upload_ceiling):
-                self._last_proposed = upload_ceiling
-                return AdaptiveDecision(upload_ceiling, credit, background, upload_ceiling,
-                                        "8-QAM upload ceiling; no new utilization sample")
-            return AdaptiveDecision(current, credit, background, current, "no new sample")
+            proposed = budget if current == 0 else min(current, budget)
+            if sample.upstream_percent >= target and current > 0:
+                proposed = min(proposed, self._quantize(current * target / sample.upstream_percent))
+            self._last_proposed = proposed
+            return AdaptiveDecision(proposed, credit, background, budget,
+                                    "no new sample; reduction for updated profile/capacity" if proposed != current else "no new sample")
         if self._last_timestamp is not None:
             if (sample.timestamp - self._last_timestamp > 1.5 * sample.sample_interval_seconds
                     or now <= self._last_now or now - self._last_now > 1.5 * sample.sample_interval_seconds):
@@ -88,26 +106,22 @@ class AdaptivePolicy:
         while self._background and self._background[0][0] < sample.timestamp - self.settings.background_window_seconds:
             self._background.popleft()
         background = max(value for _, value in self._background)
-        available = max(0, self.settings.target_percent - background) / 100 * node_bytes
-        personal = self.settings.own_connection_mbps * 1_000_000 / 8 * self.settings.uplink_fraction
-        budget = self._quantize(min(available, personal, 2_147_483_647))
-        if upload_ceiling is not None:
-            budget = min(budget, upload_ceiling)
+        budget = self._budget(background, node_bytes, target)
 
         if sample.upstream_percent >= self.tiers.emergency_at:
             self._safe_since = None
-            proposed = cap_bytes(self.tiers.emergency_upload_kbps)
+            emergency = cap_bytes(self.tiers.emergency_upload_kbps)
+            proposed = emergency if current == 0 else min(current, emergency)
             reason = "emergency total utilization"
-        elif sample.upstream_percent >= self.settings.target_percent:
+        elif sample.upstream_percent >= target:
             self._safe_since = None
-            proposed = budget if current == 0 else min(budget, self._quantize(
-                current * self.settings.target_percent / sample.upstream_percent))
+            proposed = budget if current == 0 else min(current, budget, self._quantize(
+                current * target / sample.upstream_percent))
             reason = "above soft target; reduce immediately"
         elif current == 0 or budget < current:
             self._safe_since = None
             proposed = budget
-            reason = ("8-QAM upload ceiling" if upload_ceiling is not None and budget == upload_ceiling
-                      else "limit to estimated headroom")
+            reason = "limit to estimated headroom"
         elif not usable:
             self._safe_since = None
             proposed = current
@@ -125,8 +139,7 @@ class AdaptivePolicy:
                   and window.bytes_per_second < current * self.settings.saturation_fraction):
                 reason = "current cap not substantially used; no increase"
             else:
-                ramp = min(self.settings.ramp_upload_kbps * 1000,
-                           (budget - current) * self.settings.ramp_headroom_fraction)
+                ramp = min(ramp_kbps * 1000, (budget - current) * ramp_fraction)
                 proposed = min(budget, max(current, self._quantize(current + ramp)))
                 if proposed > current:
                     reason = ("bounded ramp (emergency recovery; usage check waived)"

@@ -215,45 +215,97 @@ class AdaptiveServiceTests(unittest.TestCase):
         self.assertGreater(self.qbt.limit, cap_bytes(10))
         self.assertLessEqual(self.qbt.limit - cap_bytes(10), 500_000)
 
-    def test_8qam_ceiling_keeps_counter_history_and_restarts_recovery_on_improvement(self):
+    def enable_guard(self, modulations):
         self.controller.settings = replace(self.settings, docsis=DocsisSettings(modulation_guard=True))
-        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("8QAM",) + ("64QAM",) * 3))
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(modulations))
+
+    def test_persistent_8qam_allows_smaller_ramps_above_300kbps(self):
+        self.enable_guard(("8QAM",) + ("64QAM",) * 3)
         self.assertTrue(self.poll())
-        self.assertEqual(self.qbt.limit, cap_bytes(300))
-        for _ in range(5):
+        for minute in range(1, 6):
+            previous = self.qbt.limit
             self.advance()
             self.assertTrue(self.poll())
-            self.assertEqual(self.qbt.limit, cap_bytes(300))
-            self.assertIsNotNone(self.controller._upload_window(self.fritz.read_sample.return_value))
+            if minute < 3:
+                self.assertEqual(self.qbt.limit, previous)
+            else:
+                self.assertGreaterEqual(self.qbt.limit, previous)
+                self.assertLessEqual(self.qbt.limit - previous, 250_000)
+            self.assertTrue(self.controller.modulation_recovery.degraded)
+        self.assertGreater(self.qbt.limit, cap_bytes(300))
+        self.assertGreaterEqual(len(self.qbt.cap_commands), 2)
+        self.assertEqual(self.controller._adaptive_profile().target_percent, 70)
+
+    def test_healthy_hold_runs_alongside_upload_recovery_without_second_wait(self):
+        self.enable_guard(("8QAM",) + ("64QAM",) * 3)
+        self.assertTrue(self.poll())
+        self.advance()
         self.fritz.read_channels.return_value = parse_upstream_channels(channels(("16QAM",) * 4))
         for minute in range(4):
-            self.advance()
-            with self.assertLogs("fritz_qbt", level="INFO") as logs:
-                self.assertTrue(self.poll())
+            if minute:
+                self.advance()
+            previous = self.qbt.limit
+            self.assertTrue(self.poll())
             if minute < 3:
-                self.assertEqual(self.qbt.limit, cap_bytes(300))
-                self.assertIn("waiting for sustained lower utilization", "\n".join(logs.output))
-        self.assertGreater(self.qbt.limit, cap_bytes(300))
-        self.assertLessEqual(self.qbt.limit - cap_bytes(300), 500_000)
-        self.assertEqual(len(self.qbt.cap_commands), 2)
+                self.assertTrue(self.controller.modulation_recovery.degraded)
+                self.assertEqual(self.qbt.limit, previous)
+            else:
+                self.assertFalse(self.controller.modulation_recovery.degraded)
+                self.assertGreater(self.qbt.limit, previous)
+        self.assertEqual(self.controller._adaptive_profile().target_percent, 75)
 
-    def test_live_emergency_recovery_with_low_usage_respects_8qam_ceiling(self):
-        self.upload_speed = 4096  # Below 80% of the 9 KiB/s emergency cap.
+    def test_8qam_dry_run_logs_profile_and_never_sets_limits(self):
+        self.enable_guard(("8QAM",) + ("64QAM",) * 3)
+        self.controller.dry_run = True
+        with self.assertLogs("fritz_qbt", level="INFO") as logs:
+            self.recover()
+        self.assertEqual(self.qbt.cap_commands, [])
+        output = "\n".join(logs.output)
+        self.assertIn("profile=cautious target=70.0%", output)
+        self.assertIn("DRY-RUN: would set adaptive", output)
+
+    def test_live_low_usage_emergency_recovery_uses_cautious_ramp(self):
+        self.upload_speed = 4096
         settings = replace(self.settings, docsis=DocsisSettings(modulation_guard=True))
         self.controller = Controller(settings, self.fritz, self.qbt, dry_run=False,
                                      wall_clock=lambda: self.clock.wall, monotonic=lambda: self.clock.mono)
         self.fritz.read_channels.return_value = parse_upstream_channels(channels(("4QAM",) + ("64QAM",) * 3))
         with self.assertLogs("fritz_qbt", level="WARNING"):
             self.assertTrue(self.poll(total=30, own=0.5))
-        self.assertEqual(self.qbt.limit, cap_bytes(10))
         self.fritz.read_channels.return_value = parse_upstream_channels(channels(("8QAM",) + ("64QAM",) * 3))
         for minute in range(1, 6):
             self.advance()
-            with self.assertLogs("fritz_qbt", level="INFO") as logs:
-                self.assertTrue(self.poll(total=30, own=0.5))
+            self.assertTrue(self.poll(total=30, own=0.5))
             if minute < 5:
                 self.assertEqual(self.qbt.limit, cap_bytes(10))
         self.assertGreater(self.qbt.limit, cap_bytes(10))
-        self.assertLessEqual(self.qbt.limit, cap_bytes(300))
-        self.assertIn("emergency recovery; usage check waived", "\n".join(logs.output))
+        self.assertLessEqual(self.qbt.limit - cap_bytes(10), 250_000)
         self.assertEqual(len(self.qbt.cap_commands), 2)
+
+    def test_utilization_failure_restarts_pending_healthy_hold(self):
+        self.enable_guard(("8QAM",) + ("64QAM",) * 3)
+        self.assertTrue(self.poll())
+        self.advance()
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("16QAM",) * 4))
+        self.assertTrue(self.poll())
+        self.advance()
+        self.fritz.read_sample.side_effect = TransportError("unavailable")
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertFalse(self.poll())
+        self.fritz.read_sample.side_effect = None
+        for minute in range(4):
+            self.advance()
+            self.assertTrue(self.poll())
+            self.assertEqual(self.controller.modulation_recovery.degraded, minute < 3)
+
+    def test_new_8qam_profile_can_tighten_on_duplicate_utilization(self):
+        self.enable_guard(("16QAM",) * 4)
+        self.assertTrue(self.poll(total=50, own=0))
+        self.qbt.cap_commands.clear()
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("8QAM",) + ("64QAM",) * 3))
+        self.assertTrue(self.poll(total=50, own=0))
+        self.assertEqual(self.qbt.cap_commands, [cap_bytes(2000)])
+        self.qbt.cap_commands.clear()
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("16QAM",) * 4))
+        self.assertTrue(self.poll(total=50, own=0))
+        self.assertEqual(self.qbt.cap_commands, [])

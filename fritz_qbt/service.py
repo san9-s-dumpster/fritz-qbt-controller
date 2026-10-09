@@ -8,8 +8,8 @@ from datetime import datetime, timezone
 from .errors import ControllerError, LoginBlocked, ProtocolError
 from .policy import Policy
 from .tiers import TierPolicy, LimitDecision, cap_bytes
-from .docsis import ModulationGuard
-from .adaptive import AdaptivePolicy
+from .docsis import ModulationGuard, ModulationRecovery
+from .adaptive import AdaptivePolicy, AdaptiveProfile
 from .telemetry import UploadHistory
 from .formatting import cap, rate
 
@@ -43,9 +43,10 @@ class Controller:
         self._node_capacity = settings.tiers.node_capacity_mbps
         self._capacity_available = True
         self._capacity_changed = False
-        self._modulation_ceiling = None
         self._modulation_changed = False
         self.modulation_guard = ModulationGuard(settings.docsis.expected_upstream_channels)
+        self.modulation_recovery = ModulationRecovery(settings.docsis.healthy_hold_seconds,
+                                                     1.5 * settings.poll_seconds)
 
     def _fresh(self, sample):
         age = self.wall_clock() - sample.timestamp
@@ -114,23 +115,23 @@ class Controller:
         return (current == 0 or desired <= current or
                 (self._capacity_available and sample.timestamp != self.last_processed))
 
-    def _poll_modulation_cap(self, ceiling, reason, *, emergency=True):
-        """Apply only a reduction when utilization is unavailable or modulation critical."""
+    def _poll_modulation_emergency(self, reason):
+        """Reduce immediately for critical or unavailable channel observations."""
         self._reset_upload_recovery()
         if self.qbittorrent.get_mode():
             raise ProtocolError("Modulation upload control requires normal mode; select it manually before activation")
         actual = self.qbittorrent.get_upload_limit()
+        ceiling = cap_bytes(self.settings.tiers.emergency_upload_kbps)
         desired = ceiling if actual == 0 else min(actual, ceiling)
-        label = "emergency" if emergency else "ceiling"
-        log.warning("MODULATION %s: %s; actual upload cap=%s decision=%s",
-                    label.upper(), reason, cap(actual), cap(desired))
+        log.warning("MODULATION EMERGENCY: %s; actual upload cap=%s decision=%s",
+                    reason, cap(actual), cap(desired))
         if self._channels is not None:
             self._fresh_channels()
         if self.dry_run:
             if self.settings.strategy == "tiers":
                 self._simulated_limit = desired
             if desired != actual:
-                log.info("DRY-RUN: would set modulation %s upload cap=%s", label, cap(desired))
+                log.info("DRY-RUN: would set modulation emergency upload cap=%s", cap(desired))
             return
 
         def before_write(observed):
@@ -140,29 +141,38 @@ class Controller:
             return (ceiling if observed == 0 else min(observed, ceiling)) == desired
 
         confirmed = self.qbittorrent.ensure_upload_limit(desired, dry_run=False, before_write=before_write)
-        log.info("Observed qBittorrent modulation %s upload cap=%s%s", label, cap(confirmed),
+        log.info("Observed qBittorrent modulation emergency upload cap=%s%s", cap(confirmed),
                  " (verified)" if confirmed == desired else " (change deferred)")
 
     def _observe_modulation(self):
         observation = self.modulation_guard.observe(self._channels)
-        ceiling = (None if observation is None else cap_bytes(
-            self.settings.tiers.emergency_upload_kbps if observation.emergency
-            else self.settings.docsis.degraded_upload_kbps))
-        self._modulation_changed = ceiling != self._modulation_ceiling
-        if self._modulation_changed:
-            # Start a new sustained-improvement wait, retaining valid traffic
-            # history unless the capacity estimate itself changed.
+        previous_degraded = self.modulation_recovery.degraded
+        changed = self.modulation_recovery.observe(observation, self.monotonic())
+        self._modulation_changed = changed or previous_degraded != self.modulation_recovery.degraded
+        if changed:
+            # Level transitions restart recovery; repeated 8-QAM does not.
+            # Finishing the healthy hold does not add another recovery wait.
             self.tier_policy.reset_release()
             self.adaptive_policy.reset_recovery()
-        self._modulation_ceiling = ceiling
-        if observation is not None and not observation.emergency:
-            log.info("MODULATION CEILING: %s; upload ceiling=%s", observation.reason, cap(ceiling))
-        elif observation is None and self._modulation_changed:
-            log.info("Modulation recovered: all upstream SC-QAM channels >=16-QAM; recovery wait restarted")
+        if self._observing_upload() and self.modulation_recovery.degraded:
+            profile = self._adaptive_profile()
+            remaining = self.modulation_recovery.healthy_remaining(self.monotonic())
+            log.info("MODULATION PROFILE: cautious; observed=%s target=%.1f%% ramp<=%s "
+                     "headroom_fraction=%.3f healthy_wait=%s",
+                     self.modulation_recovery.state, profile.target_percent,
+                     rate(profile.ramp_upload_kbps * 1000), profile.ramp_headroom_fraction,
+                     "awaiting all channels >=16-QAM" if remaining is None else f"{remaining}s remaining")
+        elif self._observing_upload() and previous_degraded:
+            log.info("Modulation healthy hold satisfied; normal adaptive profile restored")
         return observation
 
-    def _ceiling_requires_reduction(self, current):
-        return self._modulation_ceiling is not None and (current == 0 or current > self._modulation_ceiling)
+    def _adaptive_profile(self):
+        s, d = self.settings.adaptive, self.settings.docsis
+        if d.modulation_guard and self.modulation_recovery.degraded:
+            return AdaptiveProfile(min(s.target_percent, d.degraded_target_percent),
+                                   min(s.ramp_upload_kbps, d.degraded_ramp_upload_kbps),
+                                   min(s.ramp_headroom_fraction, d.degraded_ramp_headroom_fraction))
+        return AdaptiveProfile(s.target_percent, s.ramp_upload_kbps, s.ramp_headroom_fraction)
 
     def _poll_success(self):
         if self.failures:
@@ -183,18 +193,10 @@ class Controller:
                 if observation is not None and observation.emergency:
                     # Fresh channel degradation must not wait for a utilization
                     # sample or upload-counter window, even if those are stale.
-                    self._poll_modulation_cap(self._modulation_ceiling, observation.reason)
+                    self._poll_modulation_emergency(observation.reason)
                     return self._poll_success()
-            try:
-                sample = self.fritzbox.read_sample()
-                age = self._fresh(sample)
-            except ControllerError:
-                # Fresh 8-QAM data can still tighten the cap when utilization
-                # fails. Never perform this fallback after a possible write.
-                if self._modulation_ceiling is not None:
-                    self._poll_modulation_cap(self._modulation_ceiling,
-                                              "8-QAM; utilization unavailable", emergency=False)
-                raise
+            sample = self.fritzbox.read_sample()
+            age = self._fresh(sample)
             if self.settings.strategy == "adaptive":
                 self._poll_adaptive(sample, age)
             elif self.settings.strategy == "tiers":
@@ -203,6 +205,7 @@ class Controller:
                 self._poll_mode(sample, age)
             self.last_processed = sample.timestamp
         except ControllerError as exc:
+            self.modulation_recovery.reset_health()
             self.tier_policy.reset_release()
             self.adaptive_policy.reset()
             self.upload_history.reset()
@@ -255,11 +258,11 @@ class Controller:
         actual = self.qbittorrent.get_upload_limit()
         current = actual if not self.dry_run or self._simulated_limit is None else self._simulated_limit
         if (sample.timestamp == self.last_processed and not self._capacity_changed
-                and not self._modulation_changed and not self._ceiling_requires_reduction(current)):
+                and not self._modulation_changed):
             log.info("No new upstream sample; observed upload cap=%s", cap(actual))
             return
         decision = self.tier_policy.decide(sample.upstream_percent, current, self.monotonic(),
-                                           self._node_capacity, self._modulation_ceiling)
+                                           self._node_capacity)
         if not self._increase_allowed(sample, current, decision.upload_bytes):
             decision = LimitDecision(current, "DOCSIS capacity unavailable or duplicate utilization; no increase")
         self._fresh_inputs(sample)
@@ -278,7 +281,7 @@ class Controller:
             def before_write(observed):
                 self._fresh_inputs(sample)
                 latest = self.tier_policy.decide(sample.upstream_percent, observed, self.monotonic(),
-                                                 self._node_capacity, self._modulation_ceiling)
+                                                 self._node_capacity)
                 return (latest.upload_bytes == decision.upload_bytes and
                         self._increase_allowed(sample, observed, latest.upload_bytes))
 
@@ -291,7 +294,7 @@ class Controller:
         """Compare against real observations, never a pretend dry-run upload."""
         window = self._upload_window(sample)
         decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic(),
-                                               self._node_capacity, self._modulation_ceiling)
+                                               self._node_capacity, self._adaptive_profile())
         self._log_adaptive("SHADOW ONLY", sample, actual, window, decision)
 
     def _upload_window(self, sample):
@@ -304,10 +307,11 @@ class Controller:
         own = sample.own_upstream_percent
         stamp = datetime.fromtimestamp(sample.timestamp, timezone.utc).isoformat()
         log.info(
-            "%s (window unverified): sample=%s age=%.0fs total=%.2f%% own=%s neighbors=%s "
+            "%s (window unverified): profile=%s target=%.1f%% sample=%s age=%.0fs total=%.2f%% own=%s neighbors=%s "
             "credited=%.2fpp background_max=%.2f%% qbt_window=%s coverage=%s "
             "actual_cap=%s budget=%s %s=%s (%s)",
-            label, stamp, self.wall_clock() - sample.timestamp, sample.upstream_percent,
+            label, "cautious" if self.settings.docsis.modulation_guard and self.modulation_recovery.degraded else "normal",
+            self._adaptive_profile().target_percent, stamp, self.wall_clock() - sample.timestamp, sample.upstream_percent,
             "unavailable" if own is None else f"{own:.2f}%",
             "unavailable" if own is None else f"{sample.upstream_percent - own:.2f}%",
             decision.credited_percent, decision.background_percent,
@@ -323,19 +327,18 @@ class Controller:
             raise ProtocolError("Adaptive control requires normal mode; select it manually before activation")
         actual = self.qbittorrent.get_upload_limit()
         if (sample.timestamp == self.last_processed and not self._capacity_changed
-                and not self._modulation_changed and not self._ceiling_requires_reduction(actual)):
+                and not self._modulation_changed):
             log.info("No new upstream sample; observed upload cap=%s", cap(actual))
             return
         # An emergency must not wait for extra counter reads. For other samples,
         # refresh due observations; failure clears credit but permits reductions.
-        if (sample.upstream_percent < self.settings.tiers.emergency_at
-                and not self._ceiling_requires_reduction(actual)):
+        if sample.upstream_percent < self.settings.tiers.emergency_at:
             self._sample_upload()
         self._fresh_inputs(sample)
         previous = deepcopy(self.adaptive_policy)
         window = self._upload_window(sample)
         decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic(),
-                                               self._node_capacity, self._modulation_ceiling)
+                                               self._node_capacity, self._adaptive_profile())
         self._log_adaptive("ADAPTIVE", sample, actual, window, decision)
         if decision.upload_bytes == actual:
             return
@@ -355,7 +358,7 @@ class Controller:
                 self._fresh_inputs(sample)
             checked = deepcopy(previous)
             latest = checked.decide(sample, observed, self._upload_window(sample), self.monotonic(),
-                                    self._node_capacity, self._modulation_ceiling)
+                                    self._node_capacity, self._adaptive_profile())
             self.adaptive_policy = checked
             if (latest.upload_bytes != decision.upload_bytes or
                     not self._increase_allowed(sample, observed, latest.upload_bytes)):
@@ -380,6 +383,7 @@ class Controller:
         except ControllerError as exc:
             self.upload_history.reset()
             self.adaptive_policy.reset()
+            self.modulation_recovery.reset_health()
             self._stats_failures += 1
             delay = min(self.settings.poll_seconds * 2 ** min(self._stats_failures - 1, 16),
                         self.settings.error_backoff_max_seconds)

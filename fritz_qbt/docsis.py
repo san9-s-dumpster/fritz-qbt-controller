@@ -19,7 +19,10 @@ class DocsisSettings:
     max_sample_age_seconds: float = 90
     modulation_guard: bool = False
     expected_upstream_channels: int = 0
-    degraded_upload_kbps: float = 300
+    degraded_target_percent: float = 70
+    degraded_ramp_upload_kbps: float = 250
+    degraded_ramp_headroom_fraction: float = 0.125
+    healthy_hold_seconds: float = 180
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,41 @@ class ModulationGuard:
             return ModulationDecision(False, "degraded upstream modulation: " +
                                       ", ".join(f"{ch.channel_id}:{ch.modulation}" for ch in degraded))
         return None
+
+
+class ModulationRecovery:
+    """Keep the cautious profile until consecutive healthy observations suffice."""
+    def __init__(self, healthy_hold_seconds=180, max_gap_seconds=90):
+        self.healthy_hold_seconds = healthy_hold_seconds
+        self.max_gap_seconds = max_gap_seconds
+        self.degraded = False
+        self.state = "healthy"
+        self._healthy_since = None
+        self._last_seen = None
+
+    def reset_health(self):
+        self._healthy_since = self._last_seen = None
+
+    def observe(self, observation, now):
+        state = "healthy" if observation is None else "emergency" if observation.emergency else "8-QAM"
+        changed = state != self.state
+        gap = self._last_seen is not None and not 0 <= now - self._last_seen <= self.max_gap_seconds
+        if state != "healthy":
+            self.degraded = True
+            self._healthy_since = None
+        elif self.degraded:
+            if changed or gap or self._healthy_since is None:
+                self._healthy_since = now
+            if now - self._healthy_since >= self.healthy_hold_seconds:
+                self.degraded = False
+                self._healthy_since = None
+        self.state, self._last_seen = state, now
+        return changed
+
+    def healthy_remaining(self, now):
+        if self._healthy_since is None:
+            return None
+        return max(0, math.ceil(self.healthy_hold_seconds - (now - self._healthy_since)))
 
 
 def _qam_order(value):

@@ -118,7 +118,7 @@ not averaging-window semantics or the physical capacity estimate.
   Recovery from the exact configured, quantized emergency cap is exempt from this
   usage check: throttled or idle upload must not lock the controller at its
   emergency floor. Fresh usable own/window data, safe utilization, recovery time,
-  estimated headroom and any modulation ceiling are still required. The usage
+  estimated headroom and modulation safeguards are still required. The usage
   check applies again after the first bounded increase.
   Each new router sample can propose at most 500 KB/s more, or 25% of remaining
   estimated headroom, whichever is smaller. Proposals use 50 KB/s steps, rounded
@@ -129,6 +129,12 @@ not averaging-window semantics or the physical capacity estimate.
   increases are evaluated at the next fresh router poll, not by a separate timer.
 - Adaptive always compares against the real current cap and real uploaded bytes.
   Unapplied proposals do not accumulate into an imaginary upload trajectory.
+- With the DOCSIS modulation guard enabled, 8-QAM selects the cautious profile:
+  soft target 70%, ramp up to 250 KB/s and 12.5% of remaining headroom. Stable
+  8-QAM still permits increases after the normal recovery wait. The normal
+  profile returns after all expected channels stay ≥16-QAM for 180 seconds.
+  See [dynamic-capacity.md](dynamic-capacity.md) for profile configuration,
+  concurrent recovery timers, emergency precedence and data-failure behavior.
 
 With one-minute router data and traffic from neighbors, no controller can guarantee
 the segment stays below 80% between reports. The 75% target leaves room to react;
