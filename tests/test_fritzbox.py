@@ -24,6 +24,44 @@ def session(sid="0000000000000000", challenge="2$10000$5A1711$2000$5A1722", bloc
 
 
 class SegmentTests(unittest.TestCase):
+    def test_own_is_paired_with_selected_total_index(self):
+        body = segment([60, None, None])
+        body["data"][0]["upstream"] = [20, 30, 40]
+        sample = parse_segment(body)
+        self.assertEqual(sample.own_upstream_percent, 20)
+        self.assertEqual(sample.sample_interval_seconds, 60)
+
+    def test_null_own_does_not_borrow_an_older_reading(self):
+        body = segment([60, 61])
+        body["data"][0]["upstream"] = [20, None]
+        self.assertIsNone(parse_segment(body).own_upstream_percent)
+
+    def test_bad_optional_own_preserves_valid_total_emergency(self):
+        for value in (None, True, "20", -1, 81, float("nan"), float("inf")):
+            body = segment([80])
+            body["data"][0]["upstream"] = [value]
+            with self.subTest(value=value):
+                sample = parse_segment(body)
+                self.assertEqual(sample.upstream_percent, 80)
+                self.assertIsNone(sample.own_upstream_percent)
+
+    def test_ambiguous_missing_or_short_own_is_unavailable(self):
+        for kind in ("missing", "duplicate", "short", "not-array"):
+            body = segment()
+            if kind == "missing":
+                body["data"].pop(0)
+            elif kind == "duplicate":
+                body["data"].append(body["data"][0])
+            else:
+                body["data"][0]["upstream"] = [] if kind == "short" else {}
+            with self.subTest(kind=kind):
+                self.assertIsNone(parse_segment(body).own_upstream_percent)
+
+    def test_zero_own_is_available(self):
+        body = segment([0])
+        body["data"][0]["upstream"] = [0]
+        self.assertEqual(parse_segment(body).own_upstream_percent, 0)
+
     def test_reads_total_upstream_percent_without_scaling(self):
         sample = parse_segment(segment([5, 60, 45]))
         self.assertEqual(sample.upstream_percent, 45)

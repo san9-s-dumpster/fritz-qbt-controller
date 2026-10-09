@@ -25,8 +25,16 @@ in an N-element array, it derives:
 timestamp_seconds = lastSampleTime - (N - 1 - i) * sampleInterval / 1000
 ```
 
-For this controller, only `total.upstream` affects decisions. Timing fields are
-required; the last non-null upstream sample retains its own derived timestamp.
+Timing fields are required; the last non-null total upstream sample retains its
+own derived timestamp. The optional `own.upstream` reading is selected at that
+**same index**, never independently by its latest non-null value. Missing,
+ambiguous, mismatched, non-finite or out-of-range own data is unavailable, while
+a valid total reading remains usable by the existing control strategies.
+
+Neither this collector nor the observed publication timing establishes the
+router's averaging-window boundaries. A timestamp at a minute boundary does
+not prove that it represents the preceding minute's average. Treat any such
+interpretation as an explicit hypothesis pending measurement.
 
 ## Independent authentication reference
 
@@ -62,6 +70,15 @@ Selected utilization: 62%; selected timestamp: 1791547140, **60 seconds before**
 passes freshness checks. There is no rescaling from 0–1 or 0–255.
 
 ## qBittorrent interface
+
+The official documentation also describes GET `/api/v2/transfer/info`:
+`up_info_data` is uploaded bytes in the current session and `up_info_speed` is
+instantaneous bytes per second. The controller can collect the session counter
+without changing settings. Window measurements count only differences between
+requests wholly inside the selected window, divide by its full duration, and
+exclude uncertain boundary bytes. Counter decreases, long observation gaps,
+failed reads and host clock corrections invalidate the history. Instantaneous
+speed and a configured upload cap are not credited as uploaded bytes.
 
 [Official Web API documentation](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29)
 specifies POST `/api/v2/auth/login`, the SID session cookie, a matching Referer,

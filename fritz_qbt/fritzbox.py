@@ -60,6 +60,23 @@ def _finite(value, name: str, *, positive=False) -> float:
 class Sample:
     timestamp: float
     upstream_percent: float
+    own_upstream_percent: float | None = None
+    sample_interval_seconds: float = 60
+
+
+def _own_at(body, index, length, total):
+    """Optional own data must match the total index; never seek another non-null."""
+    own = [item for item in body["data"] if isinstance(item, dict) and item.get("type") == "own"]
+    if len(own) != 1:
+        return None
+    values = own[0].get("upstream")
+    if not isinstance(values, list) or len(values) != length:
+        return None
+    value = values[index]
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or not 0 <= value <= total):
+        return None
+    return float(value)
 
 
 def parse_segment(body) -> Sample:
@@ -85,7 +102,7 @@ def parse_segment(body) -> Sample:
         timestamp = last - (len(upstream) - 1 - index) * interval
         if timestamp <= 0:
             raise ProtocolError("Invalid upstream sample timestamp")
-        return Sample(timestamp, value)
+        return Sample(timestamp, value, _own_at(body, index, len(upstream), value), interval)
     raise ProtocolError("No usable total upstream sample")
 
 

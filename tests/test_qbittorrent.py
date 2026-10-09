@@ -1,3 +1,4 @@
+import json
 import unittest
 from http.cookiejar import Cookie, CookieJar
 from unittest.mock import Mock
@@ -7,6 +8,25 @@ from fritz_qbt.qbittorrent import QBittorrent
 
 
 class QbtTests(unittest.TestCase):
+    def test_transfer_stats_reads_actual_bytes_not_configured_cap(self):
+        client, http = self.client([b'{"up_info_data":123456,"up_info_speed":1000,"up_rate_limit":0}'])
+        stats = client.get_transfer_stats()
+        self.assertEqual((stats.uploaded_bytes, stats.upload_bytes_per_second), (123456, 1000))
+        self.assertEqual(http.request.call_args.args, ("/api/v2/transfer/info",))
+        self.assertEqual(http.request.call_args.kwargs["method"], "GET")
+
+    def test_transfer_stats_rejects_missing_or_invalid_counters(self):
+        for field in ("up_info_data", "up_info_speed"):
+            for value in (None, True, -1, "100", 1.5):
+                body = {"up_info_data": 100, "up_info_speed": 0, field: value}
+                client, _ = self.client([json.dumps(body).encode()])
+                with self.subTest(field=field, value=value), self.assertRaises(ProtocolError):
+                    client.get_transfer_stats()
+        for body in (b"[]", b"{}", b"invalid"):
+            client, _ = self.client([body])
+            with self.subTest(body=body), self.assertRaises(ProtocolError):
+                client.get_transfer_stats()
+
     def client(self, replies, *, logged_in=True, cookie_name="SID", cookie_expires=None):
         http = Mock()
         http.base_url = "http://localhost:8080/qbt"

@@ -35,6 +35,7 @@ def fake_server():
     state.login_status = 200
     state.upload_limit = 0
     state.upload_changes = []
+    state.transfer_stats = {"up_info_data": 123456, "up_info_speed": 1000}
     state.upload_reply_status = 200
     state.sample = segment([80])
     state.events = []
@@ -105,6 +106,9 @@ def fake_server():
                 if path.endswith("/uploadLimit") and method == "GET":
                     self.respond(200, str(state.upload_limit).encode())
                     return
+                if path.endswith("/info") and method == "GET":
+                    self.respond(200, json.dumps(state.transfer_stats).encode())
+                    return
                 if path.endswith("/setUploadLimit") and method == "POST":
                     state.upload_limit = int(form["limit"][0]) // 1024 * 1024
                     state.upload_changes.append(state.upload_limit)
@@ -146,6 +150,19 @@ def clients(state):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_authenticated_transfer_reads_reuse_session_without_mutations(self):
+        with fake_server() as state:
+            state.cookie_name = "QBT_SID_8080"
+            state.login_body = b""
+            _, fritz, qbt = clients(state)
+            self.assertEqual(fritz.read_sample().own_upstream_percent, 1)
+            self.assertEqual(qbt.get_transfer_stats().uploaded_bytes, 123456)
+            self.assertEqual(qbt.get_transfer_stats().upload_bytes_per_second, 1000)
+            self.assertEqual(state.events.count(("POST", "/qbt/api/v2/auth/login")), 1)
+            self.assertEqual(state.changes + state.upload_changes, [])
+            self.assertTrue(all(method == "GET" or path.endswith("/login") or path.endswith("/login_sid.lua")
+                                for method, path in state.events))
+
     def test_real_http_tiers_dry_run_and_verified_emergency_command(self):
         with fake_server() as state:
             state.cookie_name = "QBT_SID_8080"

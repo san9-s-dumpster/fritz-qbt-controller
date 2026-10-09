@@ -1,8 +1,16 @@
 """Authenticated Web API, state reconciliation, and guarded legacy toggling."""
 
 import re
+from dataclasses import dataclass
 
 from .errors import AuthenticationError, HttpStatus, ProtocolError
+from .http import parse_json
+
+
+@dataclass(frozen=True)
+class TransferStats:
+    uploaded_bytes: int
+    upload_bytes_per_second: int
 
 
 class QBittorrent:
@@ -68,6 +76,16 @@ class QBittorrent:
         if not -1 <= limit <= 2_147_483_647:
             raise ProtocolError("Invalid qBittorrent upload limit")
         return max(0, limit)
+
+    def get_transfer_stats(self) -> TransferStats:
+        """Session byte counter, plus instantaneous speed for diagnostics only."""
+        body = parse_json(self._request("/api/v2/transfer/info"))
+        if not isinstance(body, dict):
+            raise ProtocolError("Invalid qBittorrent transfer statistics")
+        values = [body.get(key) for key in ("up_info_data", "up_info_speed")]
+        if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in values):
+            raise ProtocolError("Invalid qBittorrent upload counters")
+        return TransferStats(*values)
 
     def ensure_upload_limit(self, desired: int, *, dry_run=True, before_write=None) -> int:
         """Edit the normal upload profile only; never toggle modes or set unlimited."""
