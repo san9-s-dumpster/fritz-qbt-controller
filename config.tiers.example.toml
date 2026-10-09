@@ -10,8 +10,9 @@ url = "http://localhost:8080"
 username = "CHANGE_ME"
 password_file = "secrets/qbt-password"
 
+# SHARED SETTINGS — used by both strategies.
 [control]
-strategy = "tiers"                # Default in existing configs is "mode".
+strategy = "tiers"                # "tiers" = stepped upload caps; "mode" = normal/alternative switching.
 poll_seconds = 60
 poll_phase_seconds = 5            # Based on the three-minute timing experiment.
 max_sample_age_seconds = 150
@@ -19,13 +20,20 @@ future_tolerance_seconds = 10
 timeout_seconds = 10
 error_backoff_max_seconds = 300
 
+# MODE SWITCHING ONLY — these optional keys stay in [control].
+# They are IGNORED by strategy = "tiers"; uncomment if switching to strategy = "mode".
+# enable_at = 60                  # Enable alternative limits at or above this utilization %.
+# disable_at = 45                 # Restore normal limits at or below this utilization %.
+# min_hold_seconds = 180          # Minimum alternative-mode hold; 0 disables it.
+
+# STEPPED UPLOAD ONLY — used when strategy = "tiers"; ignored when strategy = "mode".
 [tiers]
 node_capacity_mbps = 80           # Shared-node estimate, not a verified capacity.
 emergency_at = 80
 emergency_upload_kbps = 10        # 10000 B/s rounds DOWN to 9216 B/s (9 KiB/s).
 reserve_percent = 5               # Budget full proposed cap below estimated 75%.
 hysteresis_percent = 5            # Extra utilization margin before raising caps.
-release_seconds = 180             # Tightening always bypasses this delay.
+release_seconds = 180             # Wait this long before raising a cap; lowering is immediate.
 # Provisional bands; headroom can select a lower cap before the next boundary.
 bands = [
     { at = 0,  upload_kbps = 2500 },

@@ -22,6 +22,24 @@ Python packages were changed. Use `.venv/bin/fritz-qbt-controller` if preferred.
 
 ## Behavior
 
+Configuration files label settings by strategy. Choose `strategy = "mode"` for
+normal/alternative switching or `strategy = "tiers"` for stepped upload caps.
+
+| Scope | Section | Settings |
+| --- | --- | --- |
+| Both strategies | `[fritzbox]`, `[qbittorrent]` | Connection URLs, credentials and optional CA files |
+| Both strategies | `[control]` | `strategy`, `poll_seconds`, `poll_phase_seconds`, `max_sample_age_seconds`, `future_tolerance_seconds`, `timeout_seconds`, `error_backoff_max_seconds` |
+| Mode switching only | `[control]` | `enable_at`, `disable_at`, `min_hold_seconds` |
+| Stepped upload only | `[tiers]` | `node_capacity_mbps`, `emergency_at`, `emergency_upload_kbps`, `reserve_percent`, `hysteresis_percent`, `release_seconds`, `bands` |
+
+Mode-switching keys stay in `[control]` even though they have their own comment
+group. They do not affect the stepped policy. The `[tiers]` settings do not affect
+mode switching. `min_hold_seconds` holds alternative mode; `release_seconds`
+delays an increase in a stepped upload cap. Values in an inactive group are still
+validated if present. Editing comments or rearranging keys does not change behavior.
+
+The following defaults describe the mode-switching strategy:
+
 | Setting | Default |
 | --- | --- |
 | Poll cadence | Approximately 60 seconds |
