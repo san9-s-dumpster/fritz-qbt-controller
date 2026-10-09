@@ -68,6 +68,22 @@ class AdaptiveServiceTests(unittest.TestCase):
         self.assertEqual(self.qbt.limit % 1024, 0)
         self.assertEqual(self.qbt.commands, [])
 
+    def test_poll_just_before_recovery_deadline_can_apply_after_final_recheck(self):
+        self.assertTrue(self.poll())
+        for _ in range(2):
+            self.advance()
+            self.assertTrue(self.poll())
+        # The decision's counter read takes 0.01s: evaluate 0.009s early.
+        target = self.controller.adaptive_policy._safe_since + 179.981
+        self.advance(target - self.clock.mono)
+        with self.assertLogs("fritz_qbt", level="INFO") as logs:
+            self.assertTrue(self.poll())
+        self.assertEqual(len(self.qbt.cap_commands), 1)
+        self.assertGreater(self.qbt.limit, cap_bytes(2500))
+        self.assertLessEqual(self.qbt.limit - cap_bytes(2500), 500_000)
+        self.assertIn("bounded ramp", "\n".join(logs.output))
+        self.assertNotIn("s remaining", "\n".join(logs.output))
+
     def test_successful_segment_retry_preserves_upload_history_and_recovery(self):
         self.assertTrue(self.poll())
         safe_since = self.controller.adaptive_policy._safe_since

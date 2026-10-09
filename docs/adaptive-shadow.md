@@ -152,9 +152,14 @@ not averaging-window semantics or the physical capacity estimate.
   estimated headroom, whichever is smaller. Proposals use 50 KB/s steps, rounded
   down again to whole KiB/s. Sustained safe conditions allow another small ramp
   next minute without restarting the three-minute wait.
-- Positive fractional recovery time is rounded upward in logs (for example,
-  0.01 seconds appears as `1s remaining`). The timer itself retains its precision;
-  increases are evaluated at the next fresh router poll, not by a separate timer.
+- Adaptive recovery completion allows a one-second timing tolerance: a safe
+  fresh decision at 179.991 seconds can satisfy a 180-second wait rather than
+  waiting another minute because of request jitter. Time still remaining outside
+  that tolerance is rounded upward in logs (for example, 1.01 seconds displays
+  as `2s remaining`). All data, utilization, usage and ramp checks still apply;
+  duplicate samples cannot authorize an increase. This applies to adaptive and
+  its tier shadow comparison; other hold timers retain their existing rules.
+  Increases are evaluated at the next fresh router poll, not by a separate timer.
 - Adaptive always compares against the real current cap and real uploaded bytes.
   Unapplied proposals do not accumulate into an imaginary upload trajectory.
 - With the DOCSIS modulation guard enabled, 8-QAM selects the cautious profile:

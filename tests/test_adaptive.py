@@ -51,15 +51,44 @@ class AdaptivePolicyTests(unittest.TestCase):
         self.assertGreater(second.upload_bytes, first.upload_bytes)
         self.assertEqual(second.reason, "bounded ramp")
 
-    def test_positive_fractional_recovery_wait_never_displays_zero_seconds(self):
+    def test_fractional_poll_jitter_within_one_second_completes_recovery(self):
         self.decide(now=0)
         self.decide(now=60)
         self.decide(now=120)
-        waiting = self.decide(now=179.99)
+        waiting = self.decide(now=178.99)
         self.assertEqual(waiting.upload_bytes, cap_bytes(2500))
-        self.assertIn("1s remaining", waiting.reason)
-        ready = self.decide(now=180)
+        self.assertIn("2s remaining", waiting.reason)
+        ready = self.decide(now=179.991)
         self.assertGreater(ready.upload_bytes, cap_bytes(2500))
+        self.assertEqual(ready.reason, "bounded ramp")
+
+    def test_recovery_tolerance_is_at_most_one_second(self):
+        for now, ready in ((178.999, False), (179, True), (180, True)):
+            with self.subTest(now=now):
+                self.policy.reset()
+                for previous in (0, 60, 120):
+                    self.decide(now=previous)
+                decision = self.decide(now=now)
+                self.assertEqual(decision.upload_bytes > cap_bytes(2500), ready)
+
+    def test_recovery_tolerance_does_not_bypass_data_usage_or_utilization_checks(self):
+        for total, own, average in ((40, None, 2_000_000), (40, 20, None),
+                                   (40, 20, 1_000_000), (75, 20, 2_000_000),
+                                   (80, 20, 2_000_000)):
+            with self.subTest(total=total, own=own, average=average):
+                self.policy.reset()
+                for previous in (0, 60, 120):
+                    self.decide(now=previous)
+                decision = self.decide(total=total, own=own, average=average, now=179.991)
+                self.assertLessEqual(decision.upload_bytes, cap_bytes(2500))
+
+    def test_duplicate_sample_cannot_release_a_hold_within_tolerance(self):
+        for now in (0, 60, 120):
+            self.decide(now=now)
+        decision = self.policy.decide(Sample(1120, 40, 20), cap_bytes(2500),
+                                      UploadWindow(2_000_000, 60, 60), 179.991)
+        self.assertEqual(decision.upload_bytes, cap_bytes(2500))
+        self.assertEqual(decision.reason, "no new sample")
 
     def test_unapplied_shadow_proposals_do_not_build_a_fictional_cap(self):
         decisions = [self.decide(now=now) for now in (0, 60, 120, 180, 240)]
@@ -100,7 +129,7 @@ class AdaptivePolicyTests(unittest.TestCase):
                                 current=int(3.67 * 1024**2), now=0)
         self.assertEqual(emergency.upload_bytes, cap_bytes(10))
         readings = ((60, 28.20, 8.50, 414.23), (120, 26.58, 0.61, 4.84),
-                    (180, 44.64, 0.43, 4.66), (239.99, 34.17, 0.57, 4.19))
+                    (180, 44.64, 0.43, 4.66), (238.99, 34.17, 0.57, 4.19))
         for now, total, own, kibps in readings:
             decision = self.decide(total=total, own=own, average=kibps * 1024,
                                    current=emergency.upload_bytes, now=now)

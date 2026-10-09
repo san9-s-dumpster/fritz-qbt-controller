@@ -6,6 +6,8 @@ import math
 
 from .tiers import cap_bytes
 
+RECOVERY_TOLERANCE_SECONDS = 1.0
+
 
 @dataclass(frozen=True)
 class AdaptiveSettings:
@@ -146,7 +148,7 @@ class AdaptivePolicy:
             remaining = self.settings.recovery_seconds - (now - self._safe_since)
             if budget <= current:
                 reason = "at estimated budget"
-            elif remaining > 0:
+            elif remaining > RECOVERY_TOLERANCE_SECONDS:
                 reason = f"waiting for sustained lower utilization ({math.ceil(remaining)}s remaining)"
             elif (current != cap_bytes(self.tiers.emergency_upload_kbps)
                   and window.bytes_per_second < current * self.settings.saturation_fraction):

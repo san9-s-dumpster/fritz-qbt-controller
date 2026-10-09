@@ -12,7 +12,7 @@ fresh segment data, and mode reads from qBittorrent 5.2.4 (Web API 2.15.1).
 Actual speed-mode and numeric upload-cap changes have only been tested against simulated servers.
 The included systemd unit defaults to dry-run and has not been installed or started.
 
-Validation on 2026-10-10: **306 tests passed**, including authenticated local HTTP
+Validation on 2026-10-10: **310 tests passed**, including authenticated local HTTP
 integration tests for explicit setting, legacy toggling, and both older and
 qBittorrent 5.2 login formats, router timing probes, one retry for inconsistent
 segment snapshots, optional phase alignment,
