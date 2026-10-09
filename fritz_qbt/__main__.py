@@ -70,7 +70,7 @@ def main(argv=None):
                      settings.poll_seconds, settings.poll_phase_seconds)
             if settings.docsis.dynamic_capacity:
                 log.info("DOCSIS dynamic SC-QAM capacity enabled; fixed node estimate is fallback only; "
-                         "efficiency=%.2f assumed symbol rate=%.0f ksymbol/s; estimate is SC-QAM only",
+                         "efficiency=%.2f assumed symbol rate=%.0f ksymbol/s",
                          settings.docsis.capacity_efficiency, settings.docsis.default_symbol_rate_ksps)
             if settings.docsis.modulation_guard:
                 log.info("DOCSIS modulation guard enabled: 8-QAM cautious adaptive target=%.1f%% "

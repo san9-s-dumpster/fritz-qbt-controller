@@ -63,8 +63,7 @@ Verification made no qBittorrent setting changes.
 
 OFDMA is excluded: its capacity cannot be derived from a single reported QAM
 label using this formula. The log shows `OFDMA=0` only when no OFDMA upstream
-channel is reported, and labels the model as SC-QAM only. On a mixed DOCSIS
-3.0/3.1 connection this is a partial
+channel is reported. On a mixed DOCSIS 3.0/3.1 connection this is a partial
 estimate. The default 0.80 adjustment is conservative policy, not measured
 protocol overhead. Modulation/symbol rate observations do not establish the
 denominator used by AVM's segment utilization percentages or all capacity
