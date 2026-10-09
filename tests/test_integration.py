@@ -163,9 +163,46 @@ def clients(state):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_real_http_8qam_ceiling_respects_utilization_and_sustained_recovery(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state)
+            settings = replace(settings, strategy="tiers", docsis=DocsisSettings(
+                modulation_guard=True, expected_upstream_channels=4))
+            clock = Clock()
+            state.docsis = channels(("8QAM",) + ("64QAM",) * 3)
+            state.upload_limit = 2499584
+            state.sample = segment([0], last=clock.wall)
+            controller = Controller(settings, fritz, qbt, dry_run=True,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [])
+            controller = Controller(settings, fritz, qbt, dry_run=False,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [299008])
+            clock.advance(60)
+            state.sample = segment([80], last=clock.wall)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [299008, 9216])
+            # 8-QAM persists: no restoration beyond its ceiling.
+            for minute in range(1, 5):
+                clock.advance(60)
+                state.sample = segment([0], last=clock.wall)
+                self.assertTrue(controller.poll_once())
+                self.assertEqual(state.upload_limit, 9216 if minute < 4 else 299008)
+            state.docsis = channels(("16QAM",) * 4)
+            for minute in range(1, 5):
+                clock.advance(60)
+                state.sample = segment([0], last=clock.wall)
+                self.assertTrue(controller.poll_once())
+                self.assertEqual(state.upload_limit, 299008 if minute < 4 else 2499584)
+            self.assertEqual(state.upload_changes, [299008, 9216, 299008, 2499584])
+            self.assertEqual(state.changes, [])
+            self.assertFalse(any("Download" in path for _, path in state.events))
+
     def test_cli_adaptive_docsis_config_dry_run_queries_channels_without_writes(self):
         with fake_server() as state, tempfile.TemporaryDirectory() as tmp:
-            state.docsis = channels(("8QAM",) + ("64QAM",) * 3)
+            state.docsis = channels(("4QAM",) + ("64QAM",) * 3)
             path = Path(tmp) / "config.toml"
             path.write_text(
                 f'[fritzbox]\nurl="{state.base_url}/router"\nusername="router & user"\n'

@@ -55,5 +55,6 @@ dynamic_capacity = true
 capacity_efficiency = 0.80        # Conservative model adjustment, not measured overhead.
 default_symbol_rate_ksps = 5120   # Assumed when docInfo omits symbolRate (ksymbol/s).
 max_sample_age_seconds = 90       # Age since local channel request began; no cached reuse.
-modulation_guard = true          # Any SC-QAM channel below 16-QAM forces the upload emergency cap.
+modulation_guard = true          # 8-QAM ceiling; <=4-QAM/unknown channel health uses the emergency cap.
+degraded_upload_kbps = 300       # Decimal KB/s upper bound with any 8-QAM; lower utilization caps win.
 expected_upstream_channels = 4   # This router has four SC-QAM upstreams; 0 learns largest observed count.

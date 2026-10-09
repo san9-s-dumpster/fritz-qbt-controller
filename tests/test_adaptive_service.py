@@ -202,7 +202,7 @@ class AdaptiveServiceTests(unittest.TestCase):
         self.settings = replace(self.settings, docsis=DocsisSettings(modulation_guard=True))
         self.controller = Controller(self.settings, self.fritz, self.qbt, dry_run=False,
                                      wall_clock=lambda: self.clock.wall, monotonic=lambda: self.clock.mono)
-        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("8QAM",) + ("64QAM",) * 3))
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("4QAM",) + ("64QAM",) * 3))
         with self.assertLogs("fritz_qbt", level="WARNING"):
             self.assertTrue(self.poll())
         self.assertEqual(self.qbt.limit, cap_bytes(10))
@@ -214,3 +214,25 @@ class AdaptiveServiceTests(unittest.TestCase):
                 self.assertEqual(self.qbt.limit, cap_bytes(10))
         self.assertGreater(self.qbt.limit, cap_bytes(10))
         self.assertLessEqual(self.qbt.limit - cap_bytes(10), 500_000)
+
+    def test_8qam_ceiling_keeps_counter_history_and_restarts_recovery_on_improvement(self):
+        self.controller.settings = replace(self.settings, docsis=DocsisSettings(modulation_guard=True))
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("8QAM",) + ("64QAM",) * 3))
+        self.assertTrue(self.poll())
+        self.assertEqual(self.qbt.limit, cap_bytes(300))
+        for _ in range(5):
+            self.advance()
+            self.assertTrue(self.poll())
+            self.assertEqual(self.qbt.limit, cap_bytes(300))
+            self.assertIsNotNone(self.controller._upload_window(self.fritz.read_sample.return_value))
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("16QAM",) * 4))
+        for minute in range(4):
+            self.advance()
+            with self.assertLogs("fritz_qbt", level="INFO") as logs:
+                self.assertTrue(self.poll())
+            if minute < 3:
+                self.assertEqual(self.qbt.limit, cap_bytes(300))
+                self.assertIn("waiting for sustained lower utilization", "\n".join(logs.output))
+        self.assertGreater(self.qbt.limit, cap_bytes(300))
+        self.assertLessEqual(self.qbt.limit - cap_bytes(300), 500_000)
+        self.assertEqual(len(self.qbt.cap_commands), 2)

@@ -197,6 +197,7 @@ def load_config(path: Path) -> Settings:
     adaptive = _adaptive(adaptive_table, tiers, strategy)
     docsis_table = data.get("docsis", {})
     docsis_bounds = {
+        "degraded_upload_kbps": (300, 1.024, 1_000_000),
         "capacity_efficiency": (0.8, 0.01, 1),
         "default_symbol_rate_ksps": (5120, 160, 5120),
         "max_sample_age_seconds": (90, 1, 300),
@@ -218,6 +219,8 @@ def load_config(path: Path) -> Settings:
                            expected_upstream_channels=expected, **{
         key: _number(docsis_table, key, *bound) for key, bound in docsis_bounds.items()
     })
+    if guard and cap_bytes(docsis.degraded_upload_kbps) <= cap_bytes(tiers.emergency_upload_kbps):
+        raise ConfigError("docsis.degraded_upload_kbps must exceed tiers.emergency_upload_kbps")
     return Settings(
         _endpoint(data.get("fritzbox", {}), "FRITZ", path.parent),
         _endpoint(data.get("qbittorrent", {}), "QBT", path.parent),

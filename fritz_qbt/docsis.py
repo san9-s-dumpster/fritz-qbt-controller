@@ -19,6 +19,7 @@ class DocsisSettings:
     max_sample_age_seconds: float = 90
     modulation_guard: bool = False
     expected_upstream_channels: int = 0
+    degraded_upload_kbps: float = 300
 
 
 @dataclass(frozen=True)
@@ -51,22 +52,33 @@ class UpstreamChannels:
         return sum(values) if values and all(value is not None for value in values) else None
 
 
+@dataclass(frozen=True)
+class ModulationDecision:
+    emergency: bool
+    reason: str
+
+
 class ModulationGuard:
-    """Unknown/missing channels cannot release a low-modulation emergency."""
+    """Distinguish 8-QAM degradation from emergencies; require a complete table."""
     def __init__(self, expected_channels=0):
         self.expected_channels = expected_channels
 
     def observe(self, snapshot):
         if snapshot is None or not snapshot.channels:
-            return "upstream channel data unavailable"
+            return ModulationDecision(True, "upstream channel data unavailable")
         self.expected_channels = max(self.expected_channels, len(snapshot.channels))
-        low = [ch for ch in snapshot.channels if ch.qam_order is not None and ch.qam_order < 16]
-        if low:
-            return "low upstream modulation: " + ", ".join(f"{ch.channel_id}:{ch.modulation}" for ch in low)
+        critical = [ch for ch in snapshot.channels if ch.qam_order is not None and ch.qam_order <= 4]
+        if critical:
+            return ModulationDecision(True, "low upstream modulation: " +
+                                      ", ".join(f"{ch.channel_id}:{ch.modulation}" for ch in critical))
         if len(snapshot.channels) < self.expected_channels:
-            return f"upstream channel table incomplete ({len(snapshot.channels)}/{self.expected_channels}); no recovery"
+            return ModulationDecision(True, f"upstream channel table incomplete ({len(snapshot.channels)}/{self.expected_channels}); no recovery")
         if any(ch.qam_order is None for ch in snapshot.channels):
-            return "upstream channel modulation unknown; no recovery"
+            return ModulationDecision(True, "upstream channel modulation unknown; no recovery")
+        degraded = [ch for ch in snapshot.channels if ch.qam_order == 8]
+        if degraded:
+            return ModulationDecision(False, "degraded upstream modulation: " +
+                                      ", ".join(f"{ch.channel_id}:{ch.modulation}" for ch in degraded))
         return None
 
 

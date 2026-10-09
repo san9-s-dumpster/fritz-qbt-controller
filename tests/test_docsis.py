@@ -130,19 +130,28 @@ class ModulationGuardTests(unittest.TestCase):
         for modulation in ("8QAM", "4QAM", "QPSK", "BPSK"):
             snapshot = parse_upstream_channels(channels(("64QAM", "32QAM", "16QAM", modulation)))
             with self.subTest(modulation=modulation):
-                self.assertIn("low upstream modulation", ModulationGuard().observe(snapshot))
+                decision = ModulationGuard().observe(snapshot)
+                self.assertEqual(decision.emergency, modulation != "8QAM")
+                self.assertIn("upstream modulation", decision.reason)
+
+    def test_critical_or_unknown_channels_override_an_8qam_ceiling(self):
+        for modulations in (("8QAM", "4QAM", "64QAM", "64QAM"),
+                            ("8QAM", "unknown", "64QAM", "64QAM"),
+                            ("8QAM", "64QAM", "64QAM")):
+            with self.subTest(modulations=modulations):
+                self.assertTrue(ModulationGuard(4).observe(parse_upstream_channels(channels(modulations))).emergency)
 
     def test_all_channels_at_16_or_better_are_required_for_recovery(self):
         guard = ModulationGuard(4)
         self.assertIsNone(guard.observe(parse_upstream_channels(channels(("16QAM", "32QAM", "64QAM", "16QAM")))))
-        self.assertIn("unknown", guard.observe(parse_upstream_channels(channels(("unknown",) * 4))))
-        self.assertIn("incomplete", guard.observe(parse_upstream_channels(channels(("64QAM",) * 3))))
-        self.assertIn("unavailable", guard.observe(None))
+        self.assertIn("unknown", guard.observe(parse_upstream_channels(channels(("unknown",) * 4))).reason)
+        self.assertIn("incomplete", guard.observe(parse_upstream_channels(channels(("64QAM",) * 3))).reason)
+        self.assertIn("unavailable", guard.observe(None).reason)
 
     def test_a_disappearing_channel_is_not_treated_as_recovery(self):
         guard = ModulationGuard()
         self.assertIsNotNone(guard.observe(parse_upstream_channels(channels(("4QAM",) + ("64QAM",) * 3))))
-        self.assertIn("incomplete", guard.observe(parse_upstream_channels(channels(("64QAM",) * 3))))
+        self.assertIn("incomplete", guard.observe(parse_upstream_channels(channels(("64QAM",) * 3))).reason)
         self.assertIsNone(guard.observe(parse_upstream_channels(channels(("16QAM",) * 4))))
 
     def test_modulation_guard_does_not_require_symbol_rates(self):

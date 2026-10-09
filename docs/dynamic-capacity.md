@@ -10,6 +10,7 @@ capacity_efficiency = 0.80
 default_symbol_rate_ksps = 5120
 max_sample_age_seconds = 90
 modulation_guard = true
+degraded_upload_kbps = 300
 expected_upstream_channels = 4
 ```
 
@@ -52,8 +53,8 @@ change; these figures are not a calibration or throughput measurement.
 
 A further read-only check of the new client on 2026-10-10 observed
 32/16/16/8-QAM: 81.92 Mbit/s gross and 65.536 Mbit/s adjusted, still with one
-excluded OFDMA channel. The modulation safeguard identified the 8-QAM channel
-as an emergency. Verification made no qBittorrent setting changes.
+excluded OFDMA channel. The modulation safeguard identified the 8-QAM channel.
+Verification made no qBittorrent setting changes.
 
 ## Limits of the estimate
 
@@ -89,16 +90,28 @@ Restart your manually launched controller after changing its code/config.
 ## Low-modulation upload safeguard
 
 `modulation_guard = true` works with stepped or adaptive upload control,
-independently of `dynamic_capacity`. Any observed SC-QAM upstream channel below
-16-QAM (8-QAM, 4-QAM/QPSK, or BPSK) forces upload down to at most
-`[tiers].emergency_upload_kbps`, default 10 decimal KB/s. qBittorrent stores whole
-KiB/s, so this rounds down to 9 KiB/s. An already lower cap stays lower. The
+independently of `dynamic_capacity`:
+
+| Worst observed SC-QAM state | Upload upper bound |
+| --- | --- |
+| All expected channels ≥16-QAM | Normal utilization policy |
+| At least one 8-QAM, all others ≥8-QAM | `[docsis].degraded_upload_kbps`, default 300 decimal KB/s |
+| At least one 4-QAM/QPSK or BPSK | `[tiers].emergency_upload_kbps`, default 10 decimal KB/s |
+| Missing, incomplete or unknown channel health | Emergency cap |
+
+300 KB/s is a conservative policy choice (2.4 Mbit/s), not a measured capacity
+of an 8-QAM channel. The ceiling is combined with utilization/headroom control;
+it does not raise a stricter cap or override a total-utilization emergency.
+qBittorrent stores whole KiB/s, so 300 KB/s rounds down to 292 KiB/s and 10 KB/s
+to 9 KiB/s. Recovery rules apply before increasing an already lower cap. The
 controller never changes download limits or switches to the alternative profile.
 As with other numeric upload control, qBittorrent must be in normal mode.
 
-The emergency takes priority over utilization and counter windows. A fresh
-channel degradation is acted on even when the segment endpoint is unavailable,
-stale or repeating its sample. The final write rechecks observation age and the
+The 4-QAM emergency takes priority over utilization and counter windows. Fresh
+8-QAM also tightens upload to its ceiling even when segment utilization is
+unavailable, stale or repeating. With unavailable utilization this fallback only
+reduces the observed cap; the poll still reports failure and uses error backoff.
+The final write rechecks observation age and the
 current qBittorrent cap; it cannot raise an externally lowered cap. Applied caps
 are verified and already correct limits are not sent again.
 
@@ -112,11 +125,14 @@ on process restart; a configured count avoids incomplete startup tables being
 mistaken for complete ones. Legitimate changes to the bonded channel count may
 require adjusting the configuration or restarting.
 
-Once a full fresh table has every SC-QAM channel at 16-QAM or better, normal
-policy resumes. This does not instantly restore an old cap: stepped increases
-use `[tiers].release_seconds` (default 180); adaptive increases need a new usable
-upload window and `[adaptive].recovery_seconds` (default 180), then ramp gradually.
-There is no additional modulation-specific hold timer. A renewed degradation
-or missing channel reading clears recovery again. The safeguard concerns DOCSIS
+Every improvement in guard level (emergency→8-QAM ceiling or ceiling→healthy)
+restarts the normal policy's increase wait. Stepped increases use
+`[tiers].release_seconds` (default 180). Adaptive increases use
+`[adaptive].recovery_seconds` (default 180), then ramp gradually. Existing valid
+counter windows are retained for an 8-QAM ceiling; an emergency, data failure or
+changed capacity discards them, so adaptive recovery also needs a new usable
+window. Reductions apply immediately at the next poll. There is no second,
+modulation-specific hold timer. Renewed degradation or a missing channel reading
+clears recovery again. The safeguard concerns DOCSIS
 3.0 SC-QAM channels; OFDMA has different profiles and is not checked against
 this 16-QAM threshold.

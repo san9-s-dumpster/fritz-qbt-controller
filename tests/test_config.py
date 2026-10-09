@@ -132,6 +132,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(settings.docsis.modulation_guard)
         self.assertFalse(settings.docsis.dynamic_capacity)
         self.assertEqual(settings.docsis.expected_upstream_channels, 4)
+        self.assertEqual(settings.docsis.degraded_upload_kbps, 300)
         for entry in ('modulation_guard=1', 'expected_upstream_channels=true',
                       'expected_upstream_channels=-1', 'expected_upstream_channels=65',
                       'expected_upstream_channels=4.0'):
@@ -143,9 +144,20 @@ class ConfigTests(unittest.TestCase):
     def test_invalid_docsis_settings_are_rejected(self):
         for entry in ('dynamic_capacity=1', 'capacity_efficiency=0', 'capacity_efficiency=1.1',
                       'capacity_efficiency=nan', 'default_symbol_rate_ksps=5.12',
-                      'default_symbol_rate_ksps=5120000', 'max_sample_age_seconds=0', 'unknown=1'):
+                      'default_symbol_rate_ksps=5120000', 'max_sample_age_seconds=0', 'unknown=1',
+                      'degraded_upload_kbps=0', 'degraded_upload_kbps=true', 'degraded_upload_kbps=nan'):
             with self.subTest(entry=entry), self.assertRaises(ConfigError):
                 self.load(CONFIG + '[control]\nstrategy="adaptive"\n[docsis]\n' + entry)
+
+    def test_degraded_ceiling_must_exceed_emergency_when_guard_enabled(self):
+        for ceiling in (9, 10):
+            with self.subTest(ceiling=ceiling), self.assertRaises(ConfigError):
+                self.load(CONFIG + f'[control]\nstrategy="tiers"\n[docsis]\n'
+                          f'modulation_guard=true\ndegraded_upload_kbps={ceiling}')
+        settings = self.load(CONFIG + '[control]\nstrategy="tiers"\n[docsis]\n'
+                             'modulation_guard=true\ndegraded_upload_kbps=200')
+        self.assertEqual(settings.docsis.degraded_upload_kbps, 200)
+        self.load(CONFIG + '[control]\nstrategy="tiers"\n[docsis]\ndegraded_upload_kbps=9')
 
     def test_rejects_equal_or_reversed_hysteresis(self):
         for low in (60, 70):

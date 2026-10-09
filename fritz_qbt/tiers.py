@@ -42,7 +42,7 @@ class TierPolicy:
     def reset_release(self):
         self._release_since = self._release_target = None
 
-    def target(self, percent, node_capacity_mbps=None):
+    def target(self, percent, node_capacity_mbps=None, upload_ceiling=None):
         s = self.settings
         emergency = cap_bytes(s.emergency_upload_kbps)
         if percent >= s.emergency_at:
@@ -55,13 +55,15 @@ class TierPolicy:
         eligible = [cap_bytes(b.upload_kbps) for b in s.bands
                     if emergency <= cap_bytes(b.upload_kbps) <= min(band_limit, budget)]
         selected = max(eligible, default=emergency)
+        if upload_ceiling is not None and selected > upload_ceiling:
+            return LimitDecision(upload_ceiling, "8-QAM upload ceiling")
         return LimitDecision(selected, "conservative headroom cap" if selected < band_limit else "utilization band")
 
-    def decide(self, percent, current, now, node_capacity_mbps=None):
+    def decide(self, percent, current, now, node_capacity_mbps=None, upload_ceiling=None):
         if current != self._observed_limit:
             self.reset_release()
             self._observed_limit = current
-        raw = self.target(percent, node_capacity_mbps)
+        raw = self.target(percent, node_capacity_mbps, upload_ceiling)
         # The API represents unlimited with zero; never request zero ourselves.
         if current == 0 or raw.upload_bytes < current:
             self.reset_release()
@@ -70,7 +72,7 @@ class TierPolicy:
             self.reset_release()
             return raw
         # Require extra utilization margin before relaxing, including headroom.
-        relaxed = self.target(min(100, percent + self.settings.hysteresis_percent), node_capacity_mbps)
+        relaxed = self.target(min(100, percent + self.settings.hysteresis_percent), node_capacity_mbps, upload_ceiling)
         if relaxed.upload_bytes <= current:
             self.reset_release()
             return LimitDecision(current, "release hysteresis margin not met")

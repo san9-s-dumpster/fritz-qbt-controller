@@ -12,13 +12,13 @@ fresh segment data, and mode reads from qBittorrent 5.2.4 (Web API 2.15.1).
 Actual speed-mode and numeric upload-cap changes have only been tested against simulated servers.
 The included systemd unit defaults to dry-run and has not been installed or started.
 
-Validation on 2026-10-10: **238 tests passed**, including authenticated local HTTP
+Validation on 2026-10-10: **253 tests passed**, including authenticated local HTTP
 integration tests for explicit setting, legacy toggling, and both older and
 qBittorrent 5.2 login formats, router timing probes, optional phase alignment,
 stepped upload control, paired own/total parsing, conservative upload windows,
 own-aware shadow safeguards, and adaptive live-control recovery, guarded ramps,
 verified emergency changes, dynamic DOCSIS capacity, channel authentication,
-capacity-change recovery, modulation emergencies and recovery, and dry-run
+capacity-change recovery, 8-QAM ceilings, modulation emergencies and recovery, and dry-run
 behavior. The systemd user unit
 passed `systemd-analyze --user verify`. A local `.venv` was created with access to
 the system's build tools; the project was installed there in editable mode without
@@ -40,7 +40,7 @@ normal/alternative switching, `strategy = "tiers"` for stepped upload caps, or
 | Stepped upload only | `[tiers]` | `reserve_percent`, `hysteresis_percent`, `release_seconds`, `bands` |
 | Own-aware control or tier shadow | `[adaptive]` | Own uplink estimate, soft target, recovery/history, ramp size, counter sampling and hypothesized window offset |
 | Tier shadow only | `[adaptive]` | `shadow_enabled`; ignored when strategy is adaptive |
-| Stepped and adaptive upload only | `[docsis]` | Dynamic SC-QAM capacity, overhead adjustment, assumed symbol rate, observation age, modulation guard and expected channel count |
+| Stepped and adaptive upload only | `[docsis]` | Dynamic SC-QAM capacity, overhead adjustment, assumed symbol rate, observation age, modulation guard, `degraded_upload_kbps` and expected channel count |
 
 Mode-switching keys stay in `[control]` even though they have their own comment
 group. They do not affect the stepped policy. The `[tiers]` settings do not affect
@@ -55,9 +55,10 @@ main poll. The adaptive example enables it. This is a partial signal-capacity
 estimate, excludes OFDMA, and keeps your own uplink ceiling separate. It is not
 a measurement of full usable node capacity. Missing data blocks increases.
 The optional modulation guard (also enabled in the adaptive example) caps
-**upload** immediately if any DOCSIS 3.0 upstream channel is below 16-QAM, or if
-channel health cannot be established. Recovery requires all expected channels
-at 16-QAM or better plus the selected strategy's existing recovery rules.
+**upload** at 300 decimal KB/s when any DOCSIS 3.0 upstream channel is 8-QAM.
+Any channel at 4-QAM or worse, or uncertain channel health, uses the 10 KB/s
+emergency cap. Stricter utilization caps still win. Improvements from 4→8-QAM
+and 8→16-QAM restart the selected strategy's recovery wait (default 180 seconds).
 Download limits are untouched. See the linked document for configuration and
 the treatment of missing channels. The systemd template remains unchanged;
 manual runs read the updated code/config after you stop and launch them again.

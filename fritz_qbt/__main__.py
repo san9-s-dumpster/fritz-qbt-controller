@@ -73,8 +73,9 @@ def main(argv=None):
                          "efficiency=%.2f assumed symbol rate=%.0f ksymbol/s; OFDMA excluded",
                          settings.docsis.capacity_efficiency, settings.docsis.default_symbol_rate_ksps)
             if settings.docsis.modulation_guard:
-                log.info("DOCSIS modulation guard enabled: any upstream SC-QAM below 16-QAM => cap=%s; "
-                         "recovery requires all channels >=16-QAM; expected channels=%s",
+                log.info("DOCSIS modulation guard enabled: 8-QAM ceiling=%s; <=4-QAM emergency=%s; "
+                         "increases after sustained improvement; expected channels=%s",
+                         cap(cap_bytes(settings.docsis.degraded_upload_kbps)),
                          cap(cap_bytes(settings.tiers.emergency_upload_kbps)),
                          settings.docsis.expected_upstream_channels or "learned from observations")
             if settings.strategy == "tiers":
