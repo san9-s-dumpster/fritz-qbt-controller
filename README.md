@@ -11,10 +11,11 @@ fresh segment data, and mode reads from qBittorrent 5.2.4 (Web API 2.15.1).
 Actual speed-mode and numeric upload-cap changes have only been tested against simulated servers.
 The included systemd unit defaults to dry-run and has not been installed or started.
 
-Validation on 2026-10-09: **134 tests passed**, including authenticated local HTTP
+Validation on 2026-10-09: **177 tests passed**, including authenticated local HTTP
 integration tests for explicit setting, legacy toggling, and both older and
 qBittorrent 5.2 login formats, router timing probes, optional phase alignment,
-and stepped upload control. The systemd user unit
+stepped upload control, paired own/total parsing, conservative upload windows,
+and own-aware shadow safeguards. The systemd user unit
 passed `systemd-analyze --user verify`. A local `.venv` was created with access to
 the system's build tools; the project was installed there in editable mode without
 downloading dependencies, and its command-line entry point was checked. No global
@@ -31,6 +32,7 @@ normal/alternative switching or `strategy = "tiers"` for stepped upload caps.
 | Both strategies | `[control]` | `strategy`, `poll_seconds`, `poll_phase_seconds`, `max_sample_age_seconds`, `future_tolerance_seconds`, `timeout_seconds`, `error_backoff_max_seconds` |
 | Mode switching only | `[control]` | `enable_at`, `disable_at`, `min_hold_seconds` |
 | Stepped upload only | `[tiers]` | `node_capacity_mbps`, `emergency_at`, `emergency_upload_kbps`, `reserve_percent`, `hysteresis_percent`, `release_seconds`, `bands` |
+| Own-aware shadow comparison only | `[adaptive]` | `shadow_enabled`, own uplink estimate, soft target, recovery/history, ramp size, counter sampling and hypothesized window offset; never applies caps |
 
 Mode-switching keys stay in `[control]` even though they have their own comment
 group. They do not affect the stepped policy. The `[tiers]` settings do not affect
@@ -99,6 +101,22 @@ python -m fritz_qbt.probe --config config.toml --duration 180 --interval 1 --out
 ```
 
 This reuses the router session and sends no requests to qBittorrent.
+
+## Own-aware shadow comparison
+
+Optional `[adaptive]` settings in `config.tiers.example.toml` add paired router
+`own` readings and five-second qBittorrent session-counter observations. Set
+`shadow_enabled = true` in your private config with `strategy = "tiers"` and run
+in dry-run. Logs labeled `SHADOW ONLY` show actual upload credit, estimated
+background load, budget and an adaptive cap proposal alongside the existing tier
+decision. The default model targets 75%, proposes 10 KB/s at 80%, and allows
+small increases after three minutes of safe readings. These proposals are never
+applied, even with `--apply`; the existing tier policy still owns writes.
+
+Read [adaptive-shadow.md](docs/adaptive-shadow.md) for the calculation, timer
+differences, and averaging-window uncertainty. `--once` normally has insufficient
+counter history to grant credit; use continuous observation. No live adaptive
+strategy is available until the measurements and assumptions have been evaluated.
 
 ## Start locally in dry-run
 
@@ -246,6 +264,8 @@ fritz_qbt/fritzbox.py     AVM login and segment sample parsing
 fritz_qbt/qbittorrent.py  authenticated mode/upload reads and guarded changes
 fritz_qbt/policy.py       hysteresis and minimum hold
 fritz_qbt/tiers.py        optional upload bands, headroom and release delay
+fritz_qbt/telemetry.py    conservative windowed qBittorrent byte-counter history
+fritz_qbt/adaptive.py     own-aware shadow proposals; no settings writes
 fritz_qbt/probe.py        router-only publication timing diagnostic
 fritz_qbt/service.py      polling, freshness, simulation and recovery
 fritz_qbt/__main__.py     safe CLI and single-instance lock

@@ -1,0 +1,119 @@
+from dataclasses import replace
+import unittest
+
+from fritz_qbt.adaptive import AdaptivePolicy, AdaptiveSettings
+from fritz_qbt.fritzbox import Sample
+from fritz_qbt.telemetry import UploadWindow
+from fritz_qbt.tiers import TierSettings, cap_bytes
+
+
+class AdaptivePolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = AdaptiveSettings(shadow_enabled=True)
+        self.policy = AdaptivePolicy(self.settings, TierSettings())
+
+    def decide(self, total=40, own=20, average=2_000_000, current=None, now=0):
+        window = None if average is None else UploadWindow(average, 60, 60)
+        current = cap_bytes(2500) if current is None else current
+        return self.policy.decide(Sample(1000 + now, total, own), current, window, now)
+
+    def test_generous_credit_is_bounded_by_both_own_and_actual_upload(self):
+        decision = self.decide(total=70)
+        self.assertEqual(decision.credited_percent, 20)
+        self.assertEqual(decision.background_percent, 50)
+        self.assertLessEqual(decision.budget_bytes, 2_500_000)
+        self.policy.reset()
+        decision = self.decide(total=70, own=2)
+        self.assertEqual(decision.credited_percent, 2)
+        self.assertLessEqual(decision.upload_bytes, 700_000)
+        self.policy.reset()
+        decision = self.decide(average=500_000)
+        self.assertEqual(decision.credited_percent, 5)
+
+    def test_idle_upload_gets_no_credit_for_own_or_for_an_unused_cap(self):
+        decision = self.decide(average=0)
+        self.assertEqual(decision.credited_percent, 0)
+        self.assertEqual(decision.background_percent, 40)
+        for now in (60, 120, 180, 240):
+            decision = self.decide(average=0, now=now)
+        self.assertEqual(decision.upload_bytes, cap_bytes(2500))
+        self.assertIn("not substantially used", decision.reason)
+
+    def test_recovery_wait_then_bounded_increases_without_rewaiting(self):
+        for now in (0, 60, 120):
+            decision = self.decide(now=now)
+            self.assertEqual(decision.upload_bytes, cap_bytes(2500))
+            self.assertIn("waiting", decision.reason)
+        first = self.decide(now=180)
+        self.assertGreater(first.upload_bytes, cap_bytes(2500))
+        self.assertLessEqual(first.upload_bytes - cap_bytes(2500), 500_000)
+        second = self.decide(own=30, average=3_000_000, current=first.upload_bytes, now=240)
+        self.assertGreater(second.upload_bytes, first.upload_bytes)
+        self.assertEqual(second.reason, "bounded ramp")
+
+    def test_unapplied_shadow_proposals_do_not_build_a_fictional_cap(self):
+        decisions = [self.decide(now=now) for now in (0, 60, 120, 180, 240)]
+        self.assertEqual(decisions[-1].upload_bytes, decisions[-2].upload_bytes)
+
+    def test_emergency_overrides_any_own_credit_or_missing_telemetry(self):
+        for own, average in ((79, 8_000_000), (None, None), (0, 0)):
+            self.policy.reset()
+            decision = self.decide(total=80, own=own, average=average)
+            self.assertEqual(decision.upload_bytes, cap_bytes(10))
+            self.assertIn("emergency", decision.reason)
+
+    def test_above_target_reduces_immediately_even_if_previous_upload_exceeded_cap(self):
+        decision = self.decide(total=76, own=30, average=3_000_000, current=cap_bytes(1000))
+        self.assertLess(decision.upload_bytes, cap_bytes(1000))
+
+    def test_missing_own_or_window_cannot_raise_cap(self):
+        for own, average in ((None, 2_000_000), (20, None)):
+            self.policy.reset()
+            for now in (0, 60, 120, 180, 240):
+                decision = self.decide(own=own, average=average, current=cap_bytes(100), now=now)
+            self.assertEqual(decision.credited_percent, 0)
+            self.assertEqual(decision.upload_bytes, cap_bytes(100))
+            self.assertIn("unavailable", decision.reason)
+
+    def test_personal_uplink_ceiling_and_small_steps(self):
+        self.policy = AdaptivePolicy(replace(self.settings, own_connection_mbps=40), TierSettings())
+        decision = self.decide(total=20, current=0)
+        self.assertLessEqual(decision.upload_bytes, 4_500_000)
+        self.assertEqual(decision.upload_bytes % 1024, 0)
+
+    def test_zero_headroom_still_returns_requested_emergency_floor(self):
+        decision = self.decide(total=79, own=0, average=0)
+        self.assertEqual(decision.upload_bytes, cap_bytes(10))
+
+    def test_recent_background_peak_does_not_disappear_when_upload_changes(self):
+        first = self.decide(total=70, own=2, average=200_000, current=cap_bytes(600))
+        second = self.decide(total=40, own=2, average=200_000, current=cap_bytes(600), now=60)
+        self.assertEqual(first.background_percent, second.background_percent)
+        self.assertEqual(first.budget_bytes, second.budget_bytes)
+        for now in (120, 180, 240):
+            second = self.decide(total=40, own=2, average=200_000, current=cap_bytes(600), now=now)
+        self.assertEqual(second.background_percent, 38)
+
+    def test_duplicates_and_observation_gaps_cannot_release_a_hold(self):
+        self.decide(now=0)
+        duplicate = self.decide(now=0)
+        self.assertEqual(duplicate.reason, "no new sample")
+        skipped = self.decide(now=180)
+        self.assertEqual(skipped.upload_bytes, cap_bytes(2500))
+        self.assertIn("180s remaining", skipped.reason)
+
+    def test_emergency_and_external_cap_changes_restart_recovery(self):
+        self.decide(now=0)
+        self.decide(total=80, now=60)
+        decision = self.decide(current=cap_bytes(10), now=120)
+        self.assertIn("180s remaining", decision.reason)
+        self.decide(current=cap_bytes(10), now=180)
+        decision = self.decide(current=cap_bytes(100), now=240)
+        self.assertIn("180s remaining", decision.reason)
+
+    def test_headroom_limits_ramp_to_a_quarter_of_remaining_budget(self):
+        for now in (0, 60, 120, 180):
+            decision = self.decide(total=50, own=0, average=2_000_000,
+                                   current=cap_bytes(2400), now=now)
+        self.assertLessEqual(decision.upload_bytes - cap_bytes(2400),
+                             (decision.budget_bytes - cap_bytes(2400)) * 0.25)

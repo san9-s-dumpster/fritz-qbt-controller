@@ -7,6 +7,7 @@ from pathlib import Path
 import tomllib
 
 from .errors import ConfigError
+from .adaptive import AdaptiveSettings
 from .http import validate_url
 from .tiers import Band, TierSettings, cap_bytes
 
@@ -34,6 +35,7 @@ class Settings:
     poll_phase_seconds: float | None = None
     strategy: str = "mode"
     tiers: TierSettings = field(default_factory=TierSettings)
+    adaptive: AdaptiveSettings = field(default_factory=AdaptiveSettings)
 
 
 def _number(table, name, default, minimum, maximum):
@@ -122,14 +124,43 @@ def _tiers(table):
     return TierSettings(bands=bands, **values)
 
 
+def _adaptive(table, tiers, strategy):
+    bounds = {
+        "own_connection_mbps": (80, 0.1, 100000),
+        "uplink_fraction": (0.9, 0.01, 1),
+        "target_percent": (75, 0.01, 100),
+        "recovery_seconds": (180, 0, 86400),
+        "background_window_seconds": (180, 60, 900),
+        "ramp_upload_kbps": (500, 1.024, 1000000),
+        "ramp_headroom_fraction": (0.25, 0.01, 1),
+        "cap_step_kbps": (50, 1.024, 1000000),
+        "saturation_fraction": (0.8, 0.01, 1),
+        "stats_poll_seconds": (5, 1, 10),
+        "window_end_offset_seconds": (0, -300, 0),
+    }
+    if set(table) - set(bounds) - {"shadow_enabled"}:
+        raise ConfigError("Unknown adaptive setting; adaptive supports shadow proposals only")
+    enabled = table.get("shadow_enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError("adaptive.shadow_enabled must be true or false")
+    values = {key: _number(table, key, *bound) for key, bound in bounds.items()}
+    if values["target_percent"] >= tiers.emergency_at:
+        raise ConfigError("adaptive.target_percent must be lower than tiers.emergency_at")
+    if enabled and strategy != "tiers":
+        raise ConfigError("Adaptive shadow comparison requires strategy = tiers")
+    if values["cap_step_kbps"] > values["ramp_upload_kbps"]:
+        raise ConfigError("adaptive.cap_step_kbps must not exceed ramp_upload_kbps")
+    return AdaptiveSettings(shadow_enabled=enabled, **values)
+
+
 def load_config(path: Path) -> Settings:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError):
         raise ConfigError("Cannot read configuration or invalid TOML") from None
-    if set(data) - {"fritzbox", "qbittorrent", "control", "tiers"}:
+    if set(data) - {"fritzbox", "qbittorrent", "control", "tiers", "adaptive"}:
         raise ConfigError("Unknown top-level configuration section")
-    for name in ("fritzbox", "qbittorrent", "control", "tiers"):
+    for name in ("fritzbox", "qbittorrent", "control", "tiers", "adaptive"):
         if not isinstance(data.get(name, {}), dict):
             raise ConfigError(f"{name} must be a TOML table")
     control = data.get("control", {})
@@ -157,9 +188,14 @@ def load_config(path: Path) -> Settings:
         options["poll_phase_seconds"] = _number(control, "poll_phase_seconds", 0, 0, 86400)
         if options["poll_phase_seconds"] >= options["poll_seconds"]:
             raise ConfigError("poll_phase_seconds must be lower than poll_seconds")
+    tiers = _tiers(data.get("tiers", {}))
+    # An absent shadow section must also work with lower custom emergency thresholds.
+    adaptive_table = dict(data.get("adaptive", {}))
+    adaptive_table.setdefault("target_percent", min(75, tiers.emergency_at * 0.9375))
+    adaptive = _adaptive(adaptive_table, tiers, strategy)
     return Settings(
         _endpoint(data.get("fritzbox", {}), "FRITZ", path.parent),
         _endpoint(data.get("qbittorrent", {}), "QBT", path.parent),
-        strategy=strategy, tiers=_tiers(data.get("tiers", {})),
+        strategy=strategy, tiers=tiers, adaptive=adaptive,
         **options,
     )

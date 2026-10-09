@@ -1,0 +1,116 @@
+# Own-aware shadow comparison
+
+Set `[adaptive].shadow_enabled = true` in your private `config.toml` while keeping
+`[control].strategy = "tiers"`. See `config.tiers.example.toml` for every setting.
+Run `python -m fritz_qbt --config config.toml --dry-run` to collect observations.
+`SHADOW ONLY` lines compare an own-aware proposal with qBittorrent's actual cap.
+The current tier strategy continues to make its usual decisions. Even with
+`--apply`, **adaptive proposals are never passed to a setter**. There is no live
+adaptive strategy in this version. Disabling shadow stops the extra counter reads.
+
+## Credit and bandwidth budget
+
+The working estimates are 80 Mbit/s for the shared node and 80 Mbit/s for your own
+uplink. These are separate settings, both unverified capacity assumptions.
+All KB/s here means 1000 bytes/s; qBittorrent caps round down to whole KiB/s.
+
+Router `total` and `own` come from the same sample index. `total - own` is shown as
+`neighbors` in logs. Your router's own share covers its connection, potentially
+including other LAN devices. The model credits **all measured qBittorrent upload**
+that fits within that own share, without an arbitrary discount for other apps:
+
+```text
+credited percentage points = min(own, measured_qbt_bytes_per_second / node_bytes_per_second * 100)
+background = total - credited
+recent_background = maximum background over the configured history window
+budget = max(0, target_percent - recent_background) / 100 * node_bytes_per_second
+budget = min(budget, own_uplink_bytes_per_second * uplink_fraction)
+```
+
+This keeps uncredited traffic, including other devices and protocol overhead,
+in the background estimate. A configured but unused upload cap earns no credit.
+Instantaneous qBittorrent speed also earns no credit. Missing or invalid own data,
+or an unavailable upload window, earns zero credit and prevents increases.
+
+At 80 Mbit/s, one percentage point corresponds to an estimated 100 KB/s. Assuming
+the full own share is accounted for by qBittorrent, with no higher recent
+background reading and before rounding, these are **budgets**, not immediate jumps:
+
+| Total | Own credited | Background | Budget at 75% target |
+| --- | --- | --- | --- |
+| 70% | 20pp | 50% | 2500 KB/s |
+| 70% | 2pp | 68% | 700 KB/s |
+| 40% | 20pp | 20% | 5500 KB/s |
+
+The router reports utilization, not a verified linear conversion between airtime
+and payload bytes. These calculations are a model to evaluate in shadow mode.
+
+## Window measurements and uncertainty
+
+[DOCSight's collector](https://github.com/itsDNNS/docsight/blob/main/app/collectors/segment_utilization.py)
+establishes array pairing and timestamp calculation, but does not establish
+averaging-window semantics. Our publication probe establishes when new values
+appear; it does not establish what period they average.
+
+For now, the explicit **unverified hypothesis** is a window of `sampleInterval`
+seconds ending at `sample.timestamp + window_end_offset_seconds`. The default
+offset is zero; a negative offset tests an older window. Positive offsets are
+unsupported because the latest window would not yet be observable.
+
+[qBittorrent's transfer API](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29)
+provides uploaded bytes for its session. Every five seconds, shadow takes a GET
+reading of that counter. It counts only byte differences between requests wholly
+inside the hypothesized router window and divides by the **full window duration**.
+Unknown boundary bytes receive no credit. `coverage=55.0/60.0s`, for example,
+means at least 55 seconds are bracketed inside a 60-second window. At least 80%
+coverage and observations on both sides are required; no interpolation or
+extrapolation fills gaps. Startup and `--once` normally show
+`qbt_window=warming up/unavailable`; allow at least two new minute samples after
+startup for a full preceding window. Older startup background peaks can delay
+a larger budget further until they expire.
+
+Counter decreases, missing reads, long gaps, or host clock corrections invalidate
+history. Shadow failures have their own bounded retry spacing and do not prevent
+the established tier policy from acting. Router failures invalidate both window
+history and shadow recovery. Router polls retain their configured cadence; counter
+reads occur between polls and never cause burst catch-up. A slow counter request
+can delay the next router poll by up to the configured per-request HTTP timeout.
+
+The necessary next validation is a longer read-only trace across naturally varying
+upload demand: compare paired own percentages with same-window byte differences,
+test window offsets, and check whether the assumed node capacity fits consistently.
+Do not infer a conversion from a configured cap or a single coincidental sample.
+
+### Initial read-only check, 2026-10-09
+
+A three-minute diagnostic collected four paired router readings, including two
+usable preceding-minute counter windows with about 55/60 seconds of coverage.
+Conservative qBittorrent window rates were 702.150 and 816.865 KB/s; paired own
+shares were 4.68336% and 6.75222%. The model credited those full own shares and
+kept its proposed cap at the actual 1499.136 KB/s during recovery. The observed
+cap remained 1499.136 KB/s and mode remained normal throughout the check.
+The diagnostic sent **zero speed-limit commands**. Numeric observations are
+stored locally in ignored `own-shadow.local.json`; no credentials or raw API
+responses were recorded. This validates data access and window collection,
+not averaging-window semantics or the physical capacity estimate.
+
+## Proposal rules
+
+- Total at or above 80% overrides credit and proposes 10 KB/s, quantized to 9216 B/s.
+- Total at or above 75% immediately proposes a reduction toward the soft target.
+- A lower estimated budget reduces the proposal immediately.
+- Increases require three minutes of consecutive fresh, safe readings with usable
+  own/window data. Missing data, an emergency, unexpected cap changes or observation
+  gaps restart recovery. This timer is `[adaptive].recovery_seconds`; it is separate
+  from `[tiers].release_seconds` and mode switching's `min_hold_seconds`.
+- An increase also requires measured upload at least 80% of the actual current cap.
+  Each new router sample can propose at most 500 KB/s more, or 25% of remaining
+  estimated headroom, whichever is smaller. Proposals use 50 KB/s steps, rounded
+  down again to whole KiB/s. Sustained safe conditions allow another small ramp
+  next minute without restarting the three-minute wait.
+- Shadow always compares against the real current cap and real uploaded bytes.
+  Unapplied proposals do not accumulate into an imaginary upload trajectory.
+
+With one-minute router data and traffic from neighbors, no controller can guarantee
+the segment stays below 80% between reports. The 75% target leaves room to react;
+shadow measurements let us evaluate the assumptions before enabling a new policy.

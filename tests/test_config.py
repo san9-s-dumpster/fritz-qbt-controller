@@ -77,6 +77,26 @@ class ConfigTests(unittest.TestCase):
                              'bands=[{at=0,upload_kbps=500},{at=50,upload_kbps=50}]')
         self.assertEqual(settings.tiers.bands[1].upload_kbps, 50)
 
+    def test_adaptive_shadow_is_separate_and_disabled_by_default(self):
+        self.assertFalse(self.load().adaptive.shadow_enabled)
+        settings = self.load(CONFIG + '[control]\nstrategy="tiers"\n'
+                             '[adaptive]\nshadow_enabled=true\nown_connection_mbps=40\n')
+        self.assertEqual(settings.strategy, "tiers")
+        self.assertEqual(settings.adaptive.own_connection_mbps, 40)
+        self.assertEqual(settings.adaptive.recovery_seconds, 180)
+
+    def test_invalid_adaptive_settings_and_live_strategy_are_rejected(self):
+        for extra in ('shadow_enabled=1', 'shadow_enabled="true"', 'target_percent=80',
+                      'own_connection_mbps=0', 'uplink_fraction=2', 'stats_poll_seconds=0',
+                      'window_end_offset_seconds=60', 'cap_step_kbps=501', 'unknown=1',
+                      'ramp_headroom_fraction=nan', 'recovery_seconds=-1'):
+            with self.subTest(extra=extra), self.assertRaises(ConfigError):
+                self.load(CONFIG + '[control]\nstrategy="tiers"\n[adaptive]\n' + extra)
+        with self.assertRaises(ConfigError):
+            self.load(CONFIG + '[adaptive]\nshadow_enabled=true')
+        with self.assertRaises(ConfigError):
+            self.load(CONFIG + '[control]\nstrategy="adaptive"')
+
     def test_invalid_tiers_fail_cleanly(self):
         entries = ('node_capacity_mbps=0', 'emergency_at=70', 'reserve_percent=80',
                    'hysteresis_percent=80', 'release_seconds=-1', 'emergency_upload_kbps=0',

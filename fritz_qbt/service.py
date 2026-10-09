@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from .errors import ControllerError, LoginBlocked, ProtocolError
 from .policy import Policy
 from .tiers import TierPolicy
+from .adaptive import AdaptivePolicy
+from .telemetry import UploadHistory
 
 log = logging.getLogger("fritz_qbt")
 
@@ -22,6 +24,12 @@ class Controller:
         self.monotonic = monotonic
         self.policy = Policy(settings.enable_at, settings.disable_at, settings.min_hold_seconds)
         self.tier_policy = TierPolicy(settings.tiers)
+        self.adaptive_policy = AdaptivePolicy(settings.adaptive, settings.tiers)
+        self.upload_history = UploadHistory(
+            max_gap_seconds=max(15, 2 * settings.adaptive.stats_poll_seconds),
+        )
+        self._next_stats_at = 0
+        self._stats_failures = 0
         self.last_processed = None
         self._simulated_mode = None
         self._simulated_limit = None
@@ -50,6 +58,8 @@ class Controller:
             self.last_processed = sample.timestamp
         except ControllerError as exc:
             self.tier_policy.reset_release()
+            self.adaptive_policy.reset()
+            self.upload_history.reset()
             self.failures += 1
             if isinstance(exc, LoginBlocked):
                 self.retry_after = exc.seconds
@@ -59,6 +69,8 @@ class Controller:
         if self.failures:
             log.info("Polling recovered after %d failed polls", self.failures)
         self.failures = 0
+        if self.settings.adaptive.shadow_enabled:
+            self._sample_upload()
         return True
 
     def _poll_mode(self, sample, age):
@@ -109,6 +121,8 @@ class Controller:
         stamp = datetime.fromtimestamp(sample.timestamp, timezone.utc).isoformat()
         log.info("Upstream total=%.2f%% sample=%s age=%.0fs upload=%d B/s decision=%d B/s (%s)",
                  sample.upstream_percent, stamp, age, current, decision.upload_bytes, decision.reason)
+        if self.settings.adaptive.shadow_enabled:
+            self._log_shadow(sample, actual)
         if current == decision.upload_bytes:
             return
         if self.dry_run:
@@ -125,6 +139,58 @@ class Controller:
                 decision.upload_bytes, dry_run=False, before_write=before_write,
             )
             log.info("Verified qBittorrent upload cap=%d B/s", confirmed)
+
+    def _log_shadow(self, sample, actual):
+        """Compare against real observations, never a pretend dry-run upload."""
+        end = sample.timestamp + self.settings.adaptive.window_end_offset_seconds
+        window = self.upload_history.window(end - sample.sample_interval_seconds, end)
+        decision = self.adaptive_policy.decide(sample, actual, window, self.monotonic())
+        own = sample.own_upstream_percent
+        log.info(
+            "SHADOW ONLY (window unverified): total=%.2f%% own=%s neighbors=%s "
+            "credited=%.2fpp background_max=%.2f%% qbt_window=%s coverage=%s "
+            "actual_cap=%.3f KB/s budget=%.3f KB/s proposed=%.3f KB/s (%s)",
+            sample.upstream_percent,
+            "unavailable" if own is None else f"{own:.2f}%",
+            "unavailable" if own is None else f"{sample.upstream_percent - own:.2f}%",
+            decision.credited_percent, decision.background_percent,
+            "warming up/unavailable" if window is None else f"{window.bytes_per_second / 1000:.3f} KB/s",
+            "unavailable" if window is None else f"{window.covered_seconds:.1f}/{window.duration_seconds:.1f}s",
+            actual / 1000, decision.budget_bytes / 1000, decision.upload_bytes / 1000,
+            decision.reason,
+        )
+
+    def _sample_upload(self):
+        if self.monotonic() < self._next_stats_at:
+            return
+        started = self.wall_clock()
+        try:
+            stats = self.qbittorrent.get_transfer_stats()
+            self.upload_history.add(started, self.wall_clock(), self.monotonic(), stats.uploaded_bytes)
+        except ControllerError as exc:
+            self.upload_history.reset()
+            self.adaptive_policy.reset()
+            self._stats_failures += 1
+            delay = min(self.settings.poll_seconds * 2 ** min(self._stats_failures - 1, 16),
+                        self.settings.error_backoff_max_seconds)
+            self._next_stats_at = self.monotonic() + delay
+            log.warning("SHADOW upload observation failed: %s; retry in %.0fs; no credit", exc, delay)
+            return
+        self._stats_failures = 0
+        self._next_stats_at = self.monotonic() + self.settings.adaptive.stats_poll_seconds
+
+    def _wait_with_stats(self, stop, delay):
+        if not self.settings.adaptive.shadow_enabled:
+            stop.wait(delay)
+            return
+        deadline = self.monotonic() + delay
+        while not stop.is_set():
+            remaining = deadline - self.monotonic()
+            if remaining <= 0:
+                return
+            stop.wait(min(remaining, max(0, self._next_stats_at - self.monotonic())))
+            if not stop.is_set() and self.monotonic() < deadline:
+                self._sample_upload()
 
     def run(self, stop):
         while not stop.is_set():
@@ -147,7 +213,7 @@ class Controller:
                         delay = self.settings.poll_seconds
                 else:
                     delay -= elapsed
-                stop.wait(max(1, delay))
+                self._wait_with_stats(stop, max(1, delay))
 
 
 def _mode(alternative):

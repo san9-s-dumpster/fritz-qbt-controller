@@ -73,6 +73,13 @@ def main(argv=None):
             else:
                 log.info("Enable>=%.1f%% restore<=%.1f%% hold=%.0fs",
                          settings.enable_at, settings.disable_at, settings.min_hold_seconds)
+            if settings.adaptive.shadow_enabled:
+                log.info("SHADOW ONLY: own-aware proposals never applied, including with --apply; "
+                         "strategy=%s owns control; uplink estimate=%.1f Mbit/s target=%.1f%% "
+                         "stats=%.0fs window end=sample%+.0fs (unverified)",
+                         settings.strategy, settings.adaptive.own_connection_mbps,
+                         settings.adaptive.target_percent, settings.adaptive.stats_poll_seconds,
+                         settings.adaptive.window_end_offset_seconds)
             if args.once:
                 return 0 if controller.poll_once() else 1
             controller.run(stop)

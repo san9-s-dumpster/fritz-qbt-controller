@@ -42,3 +42,22 @@ bands = [
     { at = 60, upload_kbps = 600 },
     { at = 70, upload_kbps = 100 },
 ]
+
+# OWN-AWARE SHADOW ONLY — optional comparison alongside strategy = "tiers".
+# These settings NEVER change actual limits, even with --apply.
+# Uses [tiers].node_capacity_mbps, emergency_at and emergency_upload_kbps.
+# Tier bands, reserve_percent, hysteresis_percent and release_seconds still
+# control the existing stepped policy; they do not control shadow proposals.
+[adaptive]
+shadow_enabled = false            # true adds SHADOW ONLY log lines and byte-counter reads.
+own_connection_mbps = 80          # Your own uplink, separate from the shared-node estimate.
+uplink_fraction = 0.90            # Maximum proposal = 90% of your own uplink.
+target_percent = 75               # Soft total-utilization target; below tiers.emergency_at.
+recovery_seconds = 180            # Shadow increases wait for sustained safe readings.
+background_window_seconds = 180   # Retain the largest estimated background load in this window.
+ramp_upload_kbps = 500            # Maximum proposed increase per NEW router sample.
+ramp_headroom_fraction = 0.25     # Also limit increase to 25% of remaining estimated budget.
+cap_step_kbps = 50                # Round proposals down in this decimal KB/s step, then whole KiB/s.
+saturation_fraction = 0.80        # Actual window upload must use at least 80% of the current cap.
+stats_poll_seconds = 5            # qBittorrent counter reads; router still polls every 60s.
+window_end_offset_seconds = 0     # UNVERIFIED hypothesis: router window ends at sample timestamp.

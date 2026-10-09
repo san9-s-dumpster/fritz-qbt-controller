@@ -14,6 +14,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 
 from fritz_qbt.__main__ import main
+from fritz_qbt.adaptive import AdaptiveSettings
 from fritz_qbt.config import Endpoint, Settings
 from fritz_qbt.errors import HttpStatus, ProtocolError, TransportError
 from fritz_qbt.fritzbox import FritzBox
@@ -150,6 +151,20 @@ def clients(state):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_shadow_stats_failure_preserves_existing_emergency_write_only(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state)
+            settings = replace(settings, strategy="tiers", adaptive=AdaptiveSettings(shadow_enabled=True))
+            state.transfer_stats = {"up_info_data": None}
+            clock = Clock()
+            controller = Controller(settings, fritz, qbt, dry_run=False,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            with self.assertLogs("fritz_qbt", level="WARNING"):
+                self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [9216])
+            self.assertEqual(state.changes, [])
+            self.assertEqual(controller.failures, 0)
+
     def test_authenticated_transfer_reads_reuse_session_without_mutations(self):
         with fake_server() as state:
             state.cookie_name = "QBT_SID_8080"
