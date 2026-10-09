@@ -30,6 +30,7 @@ class Settings:
     future_tolerance_seconds: float = 10
     timeout_seconds: float = 10
     error_backoff_max_seconds: float = 300
+    poll_phase_seconds: float | None = None
 
 
 def _number(table, name, default, minimum, maximum):
@@ -101,13 +102,17 @@ def load_config(path: Path) -> Settings:
         "timeout_seconds": (10, 0.1, 120),
         "error_backoff_max_seconds": (300, 1, 86400),
     }
-    if set(control) - set(bounds):
+    if set(control) - set(bounds) - {"poll_phase_seconds"}:
         raise ConfigError("Unknown control setting")
     options = {key: _number(control, key, *bound) for key, bound in bounds.items()}
     if options["disable_at"] >= options["enable_at"]:
         raise ConfigError("disable_at must be lower than enable_at")
     if options["error_backoff_max_seconds"] < options["poll_seconds"]:
         raise ConfigError("error_backoff_max_seconds must be at least poll_seconds")
+    if "poll_phase_seconds" in control:
+        options["poll_phase_seconds"] = _number(control, "poll_phase_seconds", 0, 0, 86400)
+        if options["poll_phase_seconds"] >= options["poll_seconds"]:
+            raise ConfigError("poll_phase_seconds must be lower than poll_seconds")
     return Settings(
         _endpoint(data.get("fritzbox", {}), "FRITZ", path.parent),
         _endpoint(data.get("qbittorrent", {}), "QBT", path.parent),

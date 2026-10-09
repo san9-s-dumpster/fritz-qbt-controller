@@ -17,6 +17,8 @@ password_file = "secrets/qbt-password"
 
 [control]
 poll_seconds = 60
+# Optional: poll at second 5 of each minute, after measuring your router's timing.
+# poll_phase_seconds = 5
 enable_at = 60
 disable_at = 45
 min_hold_seconds = 180             # Set to 0 to disable minimum hold.

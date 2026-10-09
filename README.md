@@ -10,9 +10,9 @@ fresh segment data, and mode reads from qBittorrent 5.2.4 (Web API 2.15.1).
 Actual speed-mode changes have only been tested against simulated servers.
 The included systemd unit defaults to dry-run and has not been installed or started.
 
-Validation on 2026-10-09: **92 tests passed**, including authenticated local HTTP
+Validation on 2026-10-09: **100 tests passed**, including authenticated local HTTP
 integration tests for explicit setting, legacy toggling, and both older and
-qBittorrent 5.2 login formats. The systemd user unit
+qBittorrent 5.2 login formats, router timing probes and optional phase alignment. The systemd user unit
 passed `systemd-analyze --user verify`. A local `.venv` was created with access to
 the system's build tools; the project was installed there in editable mode without
 downloading dependencies, and its command-line entry point was checked. No global
@@ -61,6 +61,23 @@ See [router-interface.md](docs/router-interface.md) for inspected DOCSight code,
 the JSON schema and timestamp formula, AVM authentication references, and the
 qBittorrent API compatibility strategy. The private router endpoint is confirmed
 from DOCSight source and an authenticated read-only check on the local router.
+
+## Poll publication timing
+
+A three-minute read-only experiment observed new upstream samples within
+0.75 seconds of each minute boundary. See [poll-timing.md](docs/poll-timing.md)
+for the measurement and its uncertainty. To poll about five seconds after that
+boundary, optionally add `poll_phase_seconds = 5` to `[control]` with
+`poll_seconds = 60`. The first poll remains immediate; errors keep their backoff.
+Existing configuration files retain their original cadence until edited.
+
+Repeat the router-only timing probe when needed:
+
+```sh
+python -m fritz_qbt.probe --config config.toml --duration 180 --interval 1 --output timing.local.json
+```
+
+This reuses the router session and sends no requests to qBittorrent.
 
 ## Start locally in dry-run
 
@@ -186,6 +203,7 @@ fritz_qbt/http.py         cookie sessions, timeouts and verified TLS
 fritz_qbt/fritzbox.py     AVM login and segment sample parsing
 fritz_qbt/qbittorrent.py  authenticated mode reads and guarded changes
 fritz_qbt/policy.py       hysteresis and minimum hold
+fritz_qbt/probe.py        router-only publication timing diagnostic
 fritz_qbt/service.py      polling, freshness, simulation and recovery
 fritz_qbt/__main__.py     safe CLI and single-instance lock
 tests/                   offline unit and local HTTP integration tests

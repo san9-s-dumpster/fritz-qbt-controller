@@ -18,6 +18,7 @@ from fritz_qbt.errors import HttpStatus, ProtocolError, TransportError
 from fritz_qbt.fritzbox import FritzBox
 from fritz_qbt.http import HttpClient, parse_json
 from fritz_qbt.qbittorrent import QBittorrent
+from fritz_qbt.probe import ProbeHttp, measure
 from fritz_qbt.service import Controller
 from tests.test_fritzbox import segment, session
 from tests.test_service import Clock
@@ -133,6 +134,19 @@ def clients(state):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_timing_probe_reuses_router_login_and_never_contacts_qbt(self):
+        with fake_server() as state:
+            clock = Clock()
+            http = ProbeHttp(state.base_url + "/router")
+            fritz = FritzBox(http, "router & user", "1example!")
+            report = measure(fritz, http, duration=3, interval=1,
+                             wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono,
+                             sleep=clock.advance)
+            self.assertEqual(len(report["observations"]), 3)
+            self.assertEqual(state.events.count(("POST", "/router/login_sid.lua")), 1)
+            self.assertTrue(all(path.startswith("/router/") for _, path in state.events))
+            self.assertEqual(report["observations"][0]["sample_interval_seconds"], 60)
+
     def test_qbt_52_cookie_works_with_empty_200_and_204_responses(self):
         for status in (200, 204):
             with self.subTest(status=status), fake_server() as state:

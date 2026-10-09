@@ -49,6 +49,13 @@ class ConfigTests(unittest.TestCase):
         settings = self.load(CONFIG + '[control]\nenable_at=70\ndisable_at=30\nmin_hold_seconds=0\n')
         self.assertEqual((settings.enable_at, settings.disable_at, settings.min_hold_seconds), (70, 30, 0))
 
+    def test_optional_poll_phase_and_validation(self):
+        self.assertIsNone(self.load().poll_phase_seconds)
+        self.assertEqual(self.load(CONFIG + '[control]\npoll_phase_seconds=5').poll_phase_seconds, 5)
+        for phase in ('-1', '60', 'true', 'nan'):
+            with self.subTest(phase=phase), self.assertRaises(ConfigError):
+                self.load(CONFIG + '[control]\npoll_phase_seconds=' + phase)
+
     def test_rejects_equal_or_reversed_hysteresis(self):
         for low in (60, 70):
             with self.subTest(low=low), self.assertRaises(ConfigError):

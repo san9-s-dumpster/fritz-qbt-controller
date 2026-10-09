@@ -222,3 +222,29 @@ class ServiceTests(unittest.TestCase):
         with self.assertLogs("fritz_qbt", level="WARNING"):
             self.controller.run(stop)
         stop.wait.assert_called_once_with(600)
+
+    def test_phase_polling_aligns_after_startup_and_keeps_error_backoff(self):
+        self.controller.settings = replace(self.settings, poll_phase_seconds=5)
+        waits = []
+        starts = []
+        stop = threading.Event()
+        outcomes = iter([True, True, False, True])
+
+        def poll():
+            starts.append(self.clock.wall % 60)
+            self.clock.advance(1)
+            ok = next(outcomes)
+            self.controller.failures = 0 if ok else self.controller.failures + 1
+            return ok
+
+        def wait(seconds):
+            waits.append(seconds)
+            self.clock.advance(seconds)
+            if len(waits) == 4:
+                stop.set()
+
+        self.controller.poll_once = poll
+        stop.wait = wait
+        self.controller.run(stop)
+        self.assertEqual(starts, [0, 5, 5, 6])
+        self.assertEqual(waits, [4, 59, 60, 58])

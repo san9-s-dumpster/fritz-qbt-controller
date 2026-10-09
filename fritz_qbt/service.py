@@ -102,7 +102,13 @@ class Controller:
             else:
                 elapsed = self.monotonic() - start
                 # Keep roughly start-to-start cadence, with no burst catch-up.
-                stop.wait(max(1, delay - elapsed))
+                if self.settings.poll_phase_seconds is not None:
+                    delay = (self.settings.poll_phase_seconds - self.wall_clock()) % delay
+                    if delay == 0:
+                        delay = self.settings.poll_seconds
+                else:
+                    delay -= elapsed
+                stop.wait(max(1, delay))
 
 
 def _mode(alternative):
