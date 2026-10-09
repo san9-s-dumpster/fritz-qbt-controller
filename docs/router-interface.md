@@ -1,5 +1,8 @@
 # Router interface inspection
 
+DOCSight is credited in [CREDITS.md](../CREDITS.md) as the implementation reference
+for this interface. The controller uses a separate client; no upstream files are bundled.
+
 Inspected DOCSight **main** on 2026-10-09, directly from these source files:
 
 - [app/fritzbox.py](https://github.com/itsDNNS/docsight/blob/main/app/fritzbox.py)

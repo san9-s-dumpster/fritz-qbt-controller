@@ -84,6 +84,14 @@ Subsequent manual changes are reported as actual mode while the
 dry-run policy continues its simulated trajectory. `--apply` is the explicit
 opt-in for writes; omitting it always means dry-run.
 
+## Credits
+
+[DOCSight](https://github.com/itsDNNS/docsight), by Dennis Braun (`itsDNNS`) and
+contributors, provided the reference for the FRITZ!Box segment endpoint,
+authentication flow, JSON structure and sample timestamps. This controller uses
+a separate implementation and does not bundle DOCSight or depend on it at runtime.
+See [CREDITS.md](CREDITS.md) for the inspected source files and upstream MIT license.
+
 ## Source inspection
 
 See [router-interface.md](docs/router-interface.md) for inspected DOCSight code,

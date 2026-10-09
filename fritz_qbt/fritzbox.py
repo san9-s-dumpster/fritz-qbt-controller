@@ -1,4 +1,8 @@
-"""AVM SID login and timestamp-aware total upstream segment parsing."""
+"""AVM SID login and timestamp-aware total upstream segment parsing.
+
+Protocol reference: DOCSight, https://github.com/itsDNNS/docsight.
+See CREDITS.md and docs/router-interface.md for source attribution.
+"""
 
 import hashlib
 import math
