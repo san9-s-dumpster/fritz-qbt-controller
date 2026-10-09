@@ -115,10 +115,18 @@ not averaging-window semantics or the physical capacity estimate.
   gaps restart recovery. This timer is `[adaptive].recovery_seconds`; it is separate
   from `[tiers].release_seconds` and mode switching's `min_hold_seconds`.
 - An increase also requires measured upload at least 80% of the actual current cap.
+  Recovery from the exact configured, quantized emergency cap is exempt from this
+  usage check: throttled or idle upload must not lock the controller at its
+  emergency floor. Fresh usable own/window data, safe utilization, recovery time,
+  estimated headroom and any modulation ceiling are still required. The usage
+  check applies again after the first bounded increase.
   Each new router sample can propose at most 500 KB/s more, or 25% of remaining
   estimated headroom, whichever is smaller. Proposals use 50 KB/s steps, rounded
   down again to whole KiB/s. Sustained safe conditions allow another small ramp
   next minute without restarting the three-minute wait.
+- Positive fractional recovery time is rounded upward in logs (for example,
+  0.01 seconds appears as `1s remaining`). The timer itself retains its precision;
+  increases are evaluated at the next fresh router poll, not by a separate timer.
 - Adaptive always compares against the real current cap and real uploaded bytes.
   Unapplied proposals do not accumulate into an imaginary upload trajectory.
 

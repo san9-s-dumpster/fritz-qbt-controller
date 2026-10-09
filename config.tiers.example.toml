@@ -59,7 +59,7 @@ background_window_seconds = 180   # Retain the largest estimated background load
 ramp_upload_kbps = 500            # Maximum proposed increase per NEW router sample.
 ramp_headroom_fraction = 0.25     # Also limit increase to 25% of remaining estimated budget.
 cap_step_kbps = 50                # Round proposals down in this decimal KB/s step, then whole KiB/s.
-saturation_fraction = 0.80        # Actual window upload must use at least 80% of the current cap.
+saturation_fraction = 0.80        # Usage required for increases, except recovery from the emergency cap.
 stats_poll_seconds = 5            # qBittorrent counter reads; router still polls every 60s.
 window_end_offset_seconds = 0     # UNVERIFIED hypothesis: router window ends at sample timestamp.
 

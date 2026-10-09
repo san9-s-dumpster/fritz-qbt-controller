@@ -12,7 +12,7 @@ fresh segment data, and mode reads from qBittorrent 5.2.4 (Web API 2.15.1).
 Actual speed-mode and numeric upload-cap changes have only been tested against simulated servers.
 The included systemd unit defaults to dry-run and has not been installed or started.
 
-Validation on 2026-10-10: **253 tests passed**, including authenticated local HTTP
+Validation on 2026-10-10: **259 tests passed**, including authenticated local HTTP
 integration tests for explicit setting, legacy toggling, and both older and
 qBittorrent 5.2 login formats, router timing probes, optional phase alignment,
 stepped upload control, paired own/total parsing, conservative upload windows,
@@ -140,7 +140,9 @@ uses paired router `own` readings and five-second qBittorrent session-counter
 observations. `--apply` lets it set and verify the normal upload cap. Use
 `config.adaptive.example.toml` as the complete sample. The default model targets
 75%, throttles to 10 KB/s at 80%, and allows small increases after three minutes
-of fresh safe readings and substantial use of the actual cap. Missing upload
+of fresh safe readings and substantial use of the actual cap. Recovery from the
+exact configured emergency cap skips the usage check for its first bounded
+increase, so low emergency throughput cannot keep it stuck. Missing upload
 windows or own readings prevent increases; conservative reductions and emergency
 throttling still work. The router averaging window remains an explicit assumption.
 

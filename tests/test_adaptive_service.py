@@ -236,3 +236,24 @@ class AdaptiveServiceTests(unittest.TestCase):
         self.assertGreater(self.qbt.limit, cap_bytes(300))
         self.assertLessEqual(self.qbt.limit - cap_bytes(300), 500_000)
         self.assertEqual(len(self.qbt.cap_commands), 2)
+
+    def test_live_emergency_recovery_with_low_usage_respects_8qam_ceiling(self):
+        self.upload_speed = 4096  # Below 80% of the 9 KiB/s emergency cap.
+        settings = replace(self.settings, docsis=DocsisSettings(modulation_guard=True))
+        self.controller = Controller(settings, self.fritz, self.qbt, dry_run=False,
+                                     wall_clock=lambda: self.clock.wall, monotonic=lambda: self.clock.mono)
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("4QAM",) + ("64QAM",) * 3))
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertTrue(self.poll(total=30, own=0.5))
+        self.assertEqual(self.qbt.limit, cap_bytes(10))
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("8QAM",) + ("64QAM",) * 3))
+        for minute in range(1, 6):
+            self.advance()
+            with self.assertLogs("fritz_qbt", level="INFO") as logs:
+                self.assertTrue(self.poll(total=30, own=0.5))
+            if minute < 5:
+                self.assertEqual(self.qbt.limit, cap_bytes(10))
+        self.assertGreater(self.qbt.limit, cap_bytes(10))
+        self.assertLessEqual(self.qbt.limit, cap_bytes(300))
+        self.assertIn("emergency recovery; usage check waived", "\n".join(logs.output))
+        self.assertEqual(len(self.qbt.cap_commands), 2)

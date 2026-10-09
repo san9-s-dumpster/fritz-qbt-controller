@@ -121,12 +121,17 @@ class AdaptivePolicy:
                 reason = "at estimated budget"
             elif remaining > 0:
                 reason = f"waiting for sustained lower utilization ({math.ceil(remaining)}s remaining)"
-            elif window.bytes_per_second < current * self.settings.saturation_fraction:
+            elif (current != cap_bytes(self.tiers.emergency_upload_kbps)
+                  and window.bytes_per_second < current * self.settings.saturation_fraction):
                 reason = "current cap not substantially used; no increase"
             else:
                 ramp = min(self.settings.ramp_upload_kbps * 1000,
                            (budget - current) * self.settings.ramp_headroom_fraction)
                 proposed = min(budget, max(current, self._quantize(current + ramp)))
-                reason = "bounded ramp" if proposed > current else "headroom smaller than cap step"
+                if proposed > current:
+                    reason = ("bounded ramp (emergency recovery; usage check waived)"
+                              if current == cap_bytes(self.tiers.emergency_upload_kbps) else "bounded ramp")
+                else:
+                    reason = "headroom smaller than cap step"
         self._last_proposed = proposed
         return AdaptiveDecision(proposed, credit, background, budget, reason)

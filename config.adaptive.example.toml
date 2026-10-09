@@ -42,7 +42,7 @@ background_window_seconds = 180
 ramp_upload_kbps = 500            # Maximum increase per NEW router sample.
 ramp_headroom_fraction = 0.25
 cap_step_kbps = 50
-saturation_fraction = 0.80        # Require substantial use of the observed cap before increasing.
+saturation_fraction = 0.80        # Usage required for increases, except recovery from the emergency cap.
 stats_poll_seconds = 5
 window_end_offset_seconds = 0     # Assumed window end at sample timestamp; still unverified.
 

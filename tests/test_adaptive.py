@@ -95,6 +95,53 @@ class AdaptivePolicyTests(unittest.TestCase):
         decision = self.decide(total=79, own=0, average=0)
         self.assertEqual(decision.upload_bytes, cap_bytes(10))
 
+    def test_logged_low_upload_sequence_can_leave_emergency_after_recovery(self):
+        emergency = self.decide(total=88.03, own=20.84, average=2.16 * 1024**2,
+                                current=int(3.67 * 1024**2), now=0)
+        self.assertEqual(emergency.upload_bytes, cap_bytes(10))
+        readings = ((60, 28.20, 8.50, 414.23), (120, 26.58, 0.61, 4.84),
+                    (180, 44.64, 0.43, 4.66), (239.99, 34.17, 0.57, 4.19))
+        for now, total, own, kibps in readings:
+            decision = self.decide(total=total, own=own, average=kibps * 1024,
+                                   current=emergency.upload_bytes, now=now)
+            self.assertEqual(decision.upload_bytes, emergency.upload_bytes)
+            self.assertIn("waiting", decision.reason)
+        recovered = self.decide(total=43.63, own=0.71, average=4.44 * 1024,
+                                current=emergency.upload_bytes, now=300)
+        self.assertGreater(recovered.upload_bytes, emergency.upload_bytes)
+        self.assertLessEqual(recovered.upload_bytes - emergency.upload_bytes, 500_000)
+        self.assertLessEqual(recovered.upload_bytes, recovered.budget_bytes)
+        self.assertIn("emergency recovery", recovered.reason)
+        ordinary = self.decide(total=14.37, own=0.38, average=4.13 * 1024,
+                               current=recovered.upload_bytes, now=360)
+        self.assertEqual(ordinary.upload_bytes, recovered.upload_bytes)
+        self.assertIn("not substantially used", ordinary.reason)
+
+    def test_emergency_release_exemption_uses_configured_quantized_cap(self):
+        self.policy = AdaptivePolicy(self.settings, TierSettings(emergency_upload_kbps=20))
+        current = cap_bytes(20)
+        for now in (0, 60, 120):
+            decision = self.decide(average=0, current=current, now=now)
+            self.assertEqual(decision.upload_bytes, current)
+        decision = self.decide(average=0, current=current, now=180)
+        self.assertGreater(decision.upload_bytes, current)
+
+    def test_emergency_escape_still_requires_own_window_safe_utilization_and_headroom(self):
+        current = cap_bytes(10)
+        for total, own, average in ((40, None, 0), (40, 1, None), (75, 1, 0),
+                                    (80, 1, 0), (74.99, 0, 0)):
+            self.policy.reset()
+            for now in (0, 60, 120, 180, 240):
+                decision = self.decide(total=total, own=own, average=average, current=current, now=now)
+            with self.subTest(total=total, own=own, average=average):
+                self.assertEqual(decision.upload_bytes, current)
+
+    def test_emergency_escape_does_not_exempt_an_external_lower_cap(self):
+        for now in (0, 60, 120, 180, 240):
+            decision = self.decide(average=0, current=1024, now=now)
+        self.assertEqual(decision.upload_bytes, 1024)
+        self.assertIn("not substantially used", decision.reason)
+
     def test_recent_background_peak_does_not_disappear_when_upload_changes(self):
         first = self.decide(total=70, own=2, average=200_000, current=cap_bytes(600))
         second = self.decide(total=40, own=2, average=200_000, current=cap_bytes(600), now=60)
