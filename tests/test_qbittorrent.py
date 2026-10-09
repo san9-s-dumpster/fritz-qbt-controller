@@ -182,3 +182,57 @@ class QbtTests(unittest.TestCase):
         self.assertFalse(client.ensure_mode(True, dry_run=False, before_write=guard))
         self.assertEqual(http.request.call_count, 3)
         self.assertEqual(guard.call_count, 2)
+
+    def test_upload_cap_is_set_in_bytes_and_verified(self):
+        client, http = self.client([b"0", b"0", b"", b"9216", b"0"])
+        self.assertEqual(client.ensure_upload_limit(9216, dry_run=False), 9216)
+        post = http.request.call_args_list[2]
+        self.assertEqual(post.args, ("/api/v2/transfer/setUploadLimit",))
+        self.assertEqual(post.kwargs["form"], {"limit": 9216})
+        self.assertEqual(post.kwargs["method"], "POST")
+
+    def test_upload_cap_dry_run_and_matching_value_never_write(self):
+        for reply, dry_run in ((b"0", True), (b"9216", False)):
+            client, http = self.client([reply])
+            with self.subTest(reply=reply):
+                self.assertEqual(client.ensure_upload_limit(9216, dry_run=dry_run), int(reply))
+                self.assertEqual(http.request.call_count, 1)
+
+    def test_upload_cap_refuses_alternative_profile(self):
+        client, http = self.client([b"0", b"1"])
+        with self.assertRaises(ProtocolError):
+            client.ensure_upload_limit(9216, dry_run=False)
+        self.assertEqual(http.request.call_count, 2)
+
+    def test_upload_cap_guard_can_veto(self):
+        client, http = self.client([b"0", b"0"])
+        self.assertEqual(client.ensure_upload_limit(9216, dry_run=False, before_write=lambda _: False), 0)
+        self.assertEqual(http.request.call_count, 2)
+
+    def test_ambiguous_upload_cap_write_is_not_retried(self):
+        client, http = self.client([b"0", b"0", TransportError("lost response"), b"9216"])
+        with self.assertRaises(TransportError):
+            client.ensure_upload_limit(9216, dry_run=False)
+        self.assertEqual(client.ensure_upload_limit(9216, dry_run=False), 9216)
+        self.assertEqual(http.request.call_count, 4)
+
+    def test_unverified_upload_cap_or_profile_change_fails(self):
+        for confirmed, mode in ((b"1000", b"0"), (b"9216", b"1")):
+            client, _ = self.client([b"0", b"0", b"", confirmed, mode])
+            with self.subTest(confirmed=confirmed, mode=mode), self.assertRaises(ProtocolError):
+                client.ensure_upload_limit(9216, dry_run=False)
+
+    def test_unlimited_or_unrepresentable_caps_cannot_be_sent(self):
+        for limit in (0, -1, 1, 10000, True, 9216.0, 2**31):
+            client, http = self.client([])
+            with self.subTest(limit=limit), self.assertRaises(ProtocolError):
+                client.ensure_upload_limit(limit, dry_run=False)
+            http.request.assert_not_called()
+
+    def test_invalid_upload_reads_fail_and_old_unlimited_normalizes_to_zero(self):
+        for reply in (b"bad", b"true", b"-2", b"2147483648", b"", b"9.5"):
+            client, _ = self.client([reply])
+            with self.subTest(reply=reply), self.assertRaises(ProtocolError):
+                client.get_upload_limit()
+        client, _ = self.client([b"-1"])
+        self.assertEqual(client.get_upload_limit(), 0)

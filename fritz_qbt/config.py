@@ -8,6 +8,7 @@ import tomllib
 
 from .errors import ConfigError
 from .http import validate_url
+from .tiers import Band, TierSettings, cap_bytes
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,8 @@ class Settings:
     timeout_seconds: float = 10
     error_backoff_max_seconds: float = 300
     poll_phase_seconds: float | None = None
+    strategy: str = "mode"
+    tiers: TierSettings = field(default_factory=TierSettings)
 
 
 def _number(table, name, default, minimum, maximum):
@@ -81,14 +84,52 @@ def _endpoint(table, prefix, base):
     return Endpoint(url, username, password, str(_path(base, ca)) if ca else None)
 
 
+def _tiers(table):
+    bounds = {
+        "node_capacity_mbps": (80, 0.1, 100000),
+        "emergency_at": (80, 1, 100),
+        "emergency_upload_kbps": (10, 1.024, 1000000),
+        "reserve_percent": (5, 0, 100),
+        "hysteresis_percent": (5, 0, 100),
+        "release_seconds": (180, 0, 86400),
+    }
+    if set(table) - set(bounds) - {"bands"}:
+        raise ConfigError("Unknown tiers setting")
+    values = {key: _number(table, key, *bound) for key, bound in bounds.items()}
+    if values["reserve_percent"] >= values["emergency_at"]:
+        raise ConfigError("reserve_percent must be lower than emergency_at")
+    if values["hysteresis_percent"] >= values["emergency_at"]:
+        raise ConfigError("hysteresis_percent must be lower than emergency_at")
+    bands = TierSettings().bands
+    if "bands" in table:
+        raw = table["bands"]
+        if not isinstance(raw, list) or not 1 <= len(raw) <= 20:
+            raise ConfigError("tiers.bands must contain 1 to 20 bands")
+        bands = []
+        for entry in raw:
+            if not isinstance(entry, dict) or set(entry) != {"at", "upload_kbps"}:
+                raise ConfigError("Each tier band requires at and upload_kbps")
+            bands.append(Band(_number(entry, "at", 0, 0, 100),
+                              _number(entry, "upload_kbps", 0, 1.024, 1000000)))
+        bands = tuple(bands)
+    if bands[0].at != 0 or bands[-1].at >= values["emergency_at"]:
+        raise ConfigError("Tier bands must start at 0 and stay below emergency_at")
+    for left, right in zip(bands, bands[1:]):
+        if left.at >= right.at or cap_bytes(left.upload_kbps) <= cap_bytes(right.upload_kbps):
+            raise ConfigError("Tier thresholds must increase and effective upload caps must decrease")
+    if cap_bytes(bands[-1].upload_kbps) <= cap_bytes(values["emergency_upload_kbps"]):
+        raise ConfigError("Emergency cap must be lower than every tier cap")
+    return TierSettings(bands=bands, **values)
+
+
 def load_config(path: Path) -> Settings:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError):
         raise ConfigError("Cannot read configuration or invalid TOML") from None
-    if set(data) - {"fritzbox", "qbittorrent", "control"}:
+    if set(data) - {"fritzbox", "qbittorrent", "control", "tiers"}:
         raise ConfigError("Unknown top-level configuration section")
-    for name in ("fritzbox", "qbittorrent", "control"):
+    for name in ("fritzbox", "qbittorrent", "control", "tiers"):
         if not isinstance(data.get(name, {}), dict):
             raise ConfigError(f"{name} must be a TOML table")
     control = data.get("control", {})
@@ -102,9 +143,12 @@ def load_config(path: Path) -> Settings:
         "timeout_seconds": (10, 0.1, 120),
         "error_backoff_max_seconds": (300, 1, 86400),
     }
-    if set(control) - set(bounds) - {"poll_phase_seconds"}:
+    if set(control) - set(bounds) - {"poll_phase_seconds", "strategy"}:
         raise ConfigError("Unknown control setting")
     options = {key: _number(control, key, *bound) for key, bound in bounds.items()}
+    strategy = _text(control, "strategy", "mode")
+    if strategy not in {"mode", "tiers"}:
+        raise ConfigError("strategy must be mode or tiers")
     if options["disable_at"] >= options["enable_at"]:
         raise ConfigError("disable_at must be lower than enable_at")
     if options["error_backoff_max_seconds"] < options["poll_seconds"]:
@@ -116,5 +160,6 @@ def load_config(path: Path) -> Settings:
     return Settings(
         _endpoint(data.get("fritzbox", {}), "FRITZ", path.parent),
         _endpoint(data.get("qbittorrent", {}), "QBT", path.parent),
+        strategy=strategy, tiers=_tiers(data.get("tiers", {})),
         **options,
     )

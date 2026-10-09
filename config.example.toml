@@ -16,6 +16,7 @@ password_file = "secrets/qbt-password"
 # Alternative: remove password_file and set password_env = "QBT_PASSWORD".
 
 [control]
+strategy = "mode"                 # See config.tiers.example.toml for stepped caps.
 poll_seconds = 60
 # Optional: poll at second 5 of each minute, after measuring your router's timing.
 # poll_phase_seconds = 5

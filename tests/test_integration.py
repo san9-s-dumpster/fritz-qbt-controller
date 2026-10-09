@@ -1,6 +1,7 @@
 """Real HTTP on ephemeral loopback servers; never contacts the user's services."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,6 +33,9 @@ def fake_server():
     state.cookie_name = "SID"
     state.login_body = b"Ok."
     state.login_status = 200
+    state.upload_limit = 0
+    state.upload_changes = []
+    state.upload_reply_status = 200
     state.sample = segment([80])
     state.events = []
     state.changes = []
@@ -98,6 +102,14 @@ def fake_server():
                 if path.endswith("/speedLimitsMode") and method == "GET":
                     self.respond(200, b"1" if state.mode else b"0")
                     return
+                if path.endswith("/uploadLimit") and method == "GET":
+                    self.respond(200, str(state.upload_limit).encode())
+                    return
+                if path.endswith("/setUploadLimit") and method == "POST":
+                    state.upload_limit = int(form["limit"][0]) // 1024 * 1024
+                    state.upload_changes.append(state.upload_limit)
+                    self.respond(state.upload_reply_status)
+                    return
                 if path.endswith("/setSpeedLimitsMode") and method == "POST":
                     if not state.supports_set:
                         self.respond(404)
@@ -134,6 +146,44 @@ def clients(state):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_real_http_tiers_dry_run_and_verified_emergency_command(self):
+        with fake_server() as state:
+            state.cookie_name = "QBT_SID_8080"
+            state.login_body = b""
+            settings, fritz, qbt = clients(state)
+            settings = replace(settings, strategy="tiers")
+            clock = Clock()
+            controller = Controller(settings, fritz, qbt,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [])
+            self.assertEqual(state.changes, [])
+            controller = Controller(settings, fritz, qbt, dry_run=False,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [9216])
+            clock.advance(60)
+            state.sample = segment([90], last=clock.wall)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [9216])
+            self.assertEqual(state.changes, [])
+            self.assertEqual(state.events.count(("POST", "/qbt/api/v2/auth/login")), 1)
+
+    def test_real_http_ambiguous_numeric_write_reconciles_without_repeating(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state)
+            settings = replace(settings, strategy="tiers")
+            clock = Clock()
+            controller = Controller(settings, fritz, qbt, dry_run=False,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            state.upload_reply_status = 500  # Simulate the change applying before a failed response.
+            with self.assertLogs("fritz_qbt", level="WARNING"):
+                self.assertFalse(controller.poll_once())
+            self.assertEqual(state.upload_changes, [9216])
+            self.assertIsNone(controller.last_processed)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.upload_changes, [9216])
+
     def test_timing_probe_reuses_router_login_and_never_contacts_qbt(self):
         with fake_server() as state:
             clock = Clock()

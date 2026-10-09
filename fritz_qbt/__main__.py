@@ -36,11 +36,11 @@ def instance_lock():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="FRITZ!Box upstream → qBittorrent speed-mode service")
+    parser = argparse.ArgumentParser(description="FRITZ!Box upstream → qBittorrent speed-limit service")
     parser.add_argument("--config", type=Path, default=Path("config.toml"))
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--dry-run", action="store_true", help="Read/authenticate and simulate mode changes (default)")
-    mode.add_argument("--apply", action="store_true", help="Permit actual qBittorrent mode changes")
+    mode.add_argument("--dry-run", action="store_true", help="Read/authenticate and simulate control (default)")
+    mode.add_argument("--apply", action="store_true", help="Permit actual qBittorrent mode/upload-cap changes")
     parser.add_argument("--once", action="store_true", help="Poll once; exit 1 on connection/data failure")
     parser.add_argument("--check-config", action="store_true", help="Validate config and credential availability without network")
     parser.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"], default="INFO")
@@ -62,13 +62,21 @@ def main(argv=None):
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: stop.set())
         with instance_lock():
-            log.info("Starting %s; poll=%.0fs enable>=%.1f%% restore<=%.1f%% hold=%.0fs",
-                     "DRY-RUN" if dry_run else "LIVE CONTROL", settings.poll_seconds,
-                     settings.enable_at, settings.disable_at, settings.min_hold_seconds)
+            log.info("Starting %s; strategy=%s poll=%.0fs phase=%s",
+                     "DRY-RUN" if dry_run else "LIVE CONTROL", settings.strategy,
+                     settings.poll_seconds, settings.poll_phase_seconds)
+            if settings.strategy == "tiers":
+                log.info("Node estimate=%.1f Mbit/s emergency>=%.1f%% cap=%.3f KB/s reserve=%.1fpp release=%.0fs",
+                         settings.tiers.node_capacity_mbps, settings.tiers.emergency_at,
+                         settings.tiers.emergency_upload_kbps, settings.tiers.reserve_percent,
+                         settings.tiers.release_seconds)
+            else:
+                log.info("Enable>=%.1f%% restore<=%.1f%% hold=%.0fs",
+                         settings.enable_at, settings.disable_at, settings.min_hold_seconds)
             if args.once:
                 return 0 if controller.poll_once() else 1
             controller.run(stop)
-            log.info("Stopped; qBittorrent mode left as observed")
+            log.info("Stopped; qBittorrent settings left as observed")
     except ControllerError as exc:
         log.error("%s", exc)
         return 2

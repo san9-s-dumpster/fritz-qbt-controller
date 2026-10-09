@@ -60,6 +60,32 @@ class QBittorrent:
             raise ProtocolError("Invalid qBittorrent speed-limits mode")
         return result == b"1"
 
+    def get_upload_limit(self) -> int:
+        result = self._request("/api/v2/transfer/uploadLimit").strip()
+        if not re.fullmatch(rb"-?[0-9]{1,10}", result):
+            raise ProtocolError("Invalid qBittorrent upload limit")
+        limit = int(result)
+        if not -1 <= limit <= 2_147_483_647:
+            raise ProtocolError("Invalid qBittorrent upload limit")
+        return max(0, limit)
+
+    def ensure_upload_limit(self, desired: int, *, dry_run=True, before_write=None) -> int:
+        """Edit the normal upload profile only; never toggle modes or set unlimited."""
+        if isinstance(desired, bool) or not isinstance(desired, int) or not 1024 <= desired <= 2_147_483_647 or desired % 1024:
+            raise ProtocolError("Upload cap must be a positive whole KiB/s value")
+        current = self.get_upload_limit()
+        if current == desired or dry_run:
+            return current
+        if self.get_mode():
+            raise ProtocolError("Tier control requires normal mode; select it manually before activation")
+        if before_write is not None and not before_write(current):
+            return current
+        self._request("/api/v2/transfer/setUploadLimit", method="POST", form={"limit": desired})
+        confirmed = self.get_upload_limit()
+        if self.get_mode() or confirmed != desired:
+            raise ProtocolError("Upload cap change could not be verified; will re-read next poll")
+        return confirmed
+
     def ensure_mode(self, desired: bool, *, dry_run=True, before_write=None) -> bool:
         """Return observed mode; log/simulate outside this method for dry-run."""
         current = self.get_mode()

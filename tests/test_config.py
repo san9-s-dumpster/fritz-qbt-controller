@@ -56,6 +56,42 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(phase=phase), self.assertRaises(ConfigError):
                 self.load(CONFIG + '[control]\npoll_phase_seconds=' + phase)
 
+    def test_tiers_are_opt_in_with_80_percent_emergency(self):
+        self.assertEqual(self.load().strategy, "mode")
+        settings = self.load(CONFIG + '[control]\nstrategy="tiers"\n')
+        self.assertEqual(settings.tiers.node_capacity_mbps, 80)
+        self.assertEqual(settings.tiers.emergency_at, 80)
+        self.assertEqual(settings.tiers.emergency_upload_kbps, 10)
+
+    def test_shipped_samples_load_with_local_credential_sources(self):
+        root = Path(__file__).resolve().parent.parent
+        for name, strategy in (("config.example.toml", "mode"), ("config.tiers.example.toml", "tiers")):
+            text = (root / name).read_text(encoding="utf-8")
+            text = text.replace('password_file = "secrets/fritz-password"', 'password_env = "FRITZ_PASSWORD"')
+            text = text.replace('password_file = "secrets/qbt-password"', 'password_env = "QBT_PASSWORD"')
+            with self.subTest(name=name):
+                self.assertEqual(self.load(text).strategy, strategy)
+
+    def test_custom_tiers(self):
+        settings = self.load(CONFIG + '[tiers]\nnode_capacity_mbps=40\nemergency_at=90\n'
+                             'bands=[{at=0,upload_kbps=500},{at=50,upload_kbps=50}]')
+        self.assertEqual(settings.tiers.bands[1].upload_kbps, 50)
+
+    def test_invalid_tiers_fail_cleanly(self):
+        entries = ('node_capacity_mbps=0', 'emergency_at=70', 'reserve_percent=80',
+                   'hysteresis_percent=80', 'release_seconds=-1', 'emergency_upload_kbps=0',
+                   'emergency_upload_kbps=100', 'bands=[]', 'bands=2', 'bands=[{}]',
+                   'bands=[{at=1,upload_kbps=500}]',
+                   'bands=[{at=0,upload_kbps=500},{at=50,upload_kbps=600}]',
+                   'bands=[{at=0,upload_kbps=500},{at=0,upload_kbps=50}]',
+                   'bands=[{at=0,upload_kbps=500},{at=80,upload_kbps=50}]',
+                   'bands=[{at=0,upload_kbps=true}]', 'unknown=1', 'emergency_at=nan')
+        for entry in entries:
+            with self.subTest(entry=entry), self.assertRaises(ConfigError):
+                self.load(CONFIG + '[tiers]\n' + entry)
+        with self.assertRaises(ConfigError):
+            self.load(CONFIG + '[control]\nstrategy="something"')
+
     def test_rejects_equal_or_reversed_hysteresis(self):
         for low in (60, 70):
             with self.subTest(low=low), self.assertRaises(ConfigError):

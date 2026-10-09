@@ -1,0 +1,36 @@
+# Opt-in stepped upload control. Copy to a private *.local.toml and set credentials.
+# KB means 1000 bytes; caps round down to whole KiB/s in qBittorrent.
+[fritzbox]
+url = "http://fritz.box"
+username = "CHANGE_ME"
+password_file = "secrets/fritz-password"
+
+[qbittorrent]
+url = "http://localhost:8080"
+username = "CHANGE_ME"
+password_file = "secrets/qbt-password"
+
+[control]
+strategy = "tiers"                # Default in existing configs is "mode".
+poll_seconds = 60
+poll_phase_seconds = 5            # Based on the three-minute timing experiment.
+max_sample_age_seconds = 150
+future_tolerance_seconds = 10
+timeout_seconds = 10
+error_backoff_max_seconds = 300
+
+[tiers]
+node_capacity_mbps = 80           # Shared-node estimate, not a verified capacity.
+emergency_at = 80
+emergency_upload_kbps = 10        # 10000 B/s rounds DOWN to 9216 B/s (9 KiB/s).
+reserve_percent = 5               # Budget full proposed cap below estimated 75%.
+hysteresis_percent = 5            # Extra utilization margin before raising caps.
+release_seconds = 180             # Tightening always bypasses this delay.
+# Provisional bands; headroom can select a lower cap before the next boundary.
+bands = [
+    { at = 0,  upload_kbps = 2500 },
+    { at = 30, upload_kbps = 1500 },
+    { at = 45, upload_kbps = 1000 },
+    { at = 60, upload_kbps = 600 },
+    { at = 70, upload_kbps = 100 },
+]

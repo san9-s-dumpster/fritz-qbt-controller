@@ -2,17 +2,19 @@
 
 A small Python service for Arch Linux. It reads cable **total upstream segment
 utilization** from the router and switches between qBittorrent's existing normal
-and alternative speed limits. Requires Python 3.11+; no runtime dependencies.
+and alternative speed limits, or optionally sets stepped upload caps.
+Requires Python 3.11+; no runtime dependencies.
 
 The initial implementation is complete and tested with mocks and local fake HTTP
 servers. An authenticated, read-only dry-run has also verified router login,
 fresh segment data, and mode reads from qBittorrent 5.2.4 (Web API 2.15.1).
-Actual speed-mode changes have only been tested against simulated servers.
+Actual speed-mode and numeric upload-cap changes have only been tested against simulated servers.
 The included systemd unit defaults to dry-run and has not been installed or started.
 
-Validation on 2026-10-09: **100 tests passed**, including authenticated local HTTP
+Validation on 2026-10-09: **134 tests passed**, including authenticated local HTTP
 integration tests for explicit setting, legacy toggling, and both older and
-qBittorrent 5.2 login formats, router timing probes and optional phase alignment. The systemd user unit
+qBittorrent 5.2 login formats, router timing probes, optional phase alignment,
+and stepped upload control. The systemd user unit
 passed `systemd-analyze --user verify`. A local `.venv` was created with access to
 the system's build tools; the project was installed there in editable mode without
 downloading dependencies, and its command-line entry point was checked. No global
@@ -51,7 +53,8 @@ mode in place. A per-user lock prevents duplicate controller instances.
 
 Dry-run authenticates and reads both services. It simulates transitions and holds
 from the initial observed mode, logs `would set …`, and sends **no mode-changing
-requests**. Subsequent manual changes are reported as actual mode while the
+requests**. The tier strategy likewise sends no numeric limit commands.
+Subsequent manual changes are reported as actual mode while the
 dry-run policy continues its simulated trajectory. `--apply` is the explicit
 opt-in for writes; omitting it always means dry-run.
 
@@ -127,13 +130,33 @@ After a successful dry-run and **your confirmation to activate control**, use:
 python -m fritz_qbt --config config.toml --apply
 ```
 
-The service never changes the numeric speed limits. Choose suitable normal and
+The default mode strategy never changes the numeric speed limits. Choose suitable normal and
 alternative limits in qBittorrent yourself; the alternative mode affects both
 upload and download according to those settings. Keep the built-in alternative
 speed scheduler and other mode controllers inactive while using this service.
 They can race with a legacy toggle, which has no atomic compare-and-set API.
 Manual changes may be overridden on the next new sample outside the hysteresis
-band. No scheduler, limit, authentication or torrent preferences are modified.
+band. The mode strategy edits no scheduler, numeric limit, authentication or
+torrent preferences.
+
+## Optional stepped upload caps
+
+The separate [config.tiers.example.toml](config.tiers.example.toml) enables
+`strategy = "tiers"`. Its initial bands are 2500/1500/1000/600/100 KB/s,
+with a 10 KB/s emergency request at **≥80%**. KB is decimal; caps round down to
+whole KiB/s, so the emergency cap becomes 9216 B/s (9 KiB/s).
+
+The policy uses the supplied 80 Mbit/s shared-node estimate and a five-point
+reserve. A headroom check can select a smaller cap before 80%. Caps tighten
+immediately on fresh data; increases need extra utilization margin and 180
+seconds of lower readings. Errors restart the increase timer. These settings
+reduce our contribution but cannot guarantee total shared utilization below 80%.
+
+See [stepped-limits.md](docs/stepped-limits.md) for the provisional thresholds,
+capacity arithmetic, safeguards and dry-run setup. Tier control requires normal
+mode, edits only its upload preset, and leaves the last cap in place on shutdown.
+It does not toggle modes for you. The existing config and running qBittorrent
+settings were left unchanged. Live numeric changes require explicit activation.
 
 ## Optional systemd user service for Arch
 
@@ -193,7 +216,8 @@ Development used Arch, Python 3.14.7 and systemd 262. No packages were installed
 globally. Tests use synthetic data and simulated services only. A separate
 authenticated one-shot dry-run confirmed local router parsing and qBittorrent
 5.2.4 login. Observe a longer dry-run before enabling control; actual mode changes
-still require your confirmation.
+still require your confirmation. The optional tier strategy was tested against
+simulated servers; its real upload-limit read succeeded, with no numeric writes.
 
 ## Project layout
 
@@ -201,8 +225,9 @@ still require your confirmation.
 fritz_qbt/config.py       validated config and secret sources
 fritz_qbt/http.py         cookie sessions, timeouts and verified TLS
 fritz_qbt/fritzbox.py     AVM login and segment sample parsing
-fritz_qbt/qbittorrent.py  authenticated mode reads and guarded changes
+fritz_qbt/qbittorrent.py  authenticated mode/upload reads and guarded changes
 fritz_qbt/policy.py       hysteresis and minimum hold
+fritz_qbt/tiers.py        optional upload bands, headroom and release delay
 fritz_qbt/probe.py        router-only publication timing diagnostic
 fritz_qbt/service.py      polling, freshness, simulation and recovery
 fritz_qbt/__main__.py     safe CLI and single-instance lock
