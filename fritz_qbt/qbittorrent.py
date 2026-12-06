@@ -1,16 +1,9 @@
-"""Authenticated Web API, state reconciliation, and guarded legacy toggling."""
+"""Authenticated Web API, session renewal and verified upload-cap changes."""
 
 import re
-from dataclasses import dataclass
 
 from .errors import AuthenticationError, HttpStatus, ProtocolError
 from .http import parse_json
-
-
-@dataclass(frozen=True)
-class TransferStats:
-    uploaded_bytes: int
-    upload_bytes_per_second: int
 
 
 class QBittorrent:
@@ -19,7 +12,6 @@ class QBittorrent:
         self.username = username
         self._password = password
         self._authenticated = False
-        self._explicit_set = True
         self._headers = {"Referer": http.base_url + "/"}
 
     def login(self):
@@ -77,22 +69,19 @@ class QBittorrent:
             raise ProtocolError("Invalid qBittorrent upload limit")
         return max(0, limit)
 
-    def get_transfer_stats(self) -> TransferStats:
-        """Session byte counter, plus instantaneous speed for diagnostics only."""
+    def get_uploaded_bytes(self) -> int:
         body = parse_json(self._request("/api/v2/transfer/info"))
-        if not isinstance(body, dict):
-            raise ProtocolError("Invalid qBittorrent transfer statistics")
-        values = [body.get(key) for key in ("up_info_data", "up_info_speed")]
-        if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in values):
-            raise ProtocolError("Invalid qBittorrent upload counters")
-        return TransferStats(*values)
+        uploaded = body.get("up_info_data") if isinstance(body, dict) else None
+        if isinstance(uploaded, bool) or not isinstance(uploaded, int) or uploaded < 0:
+            raise ProtocolError("Invalid qBittorrent upload counter")
+        return uploaded
 
-    def ensure_upload_limit(self, desired: int, *, dry_run=True, before_write=None) -> int:
+    def ensure_upload_limit(self, desired: int, *, before_write=None) -> int:
         """Edit the normal upload profile only; never toggle modes or set unlimited."""
         if isinstance(desired, bool) or not isinstance(desired, int) or not 1024 <= desired <= 2_147_483_647 or desired % 1024:
             raise ProtocolError("Upload cap must be a positive whole KiB/s value")
         current = self.get_upload_limit()
-        if current == desired or dry_run:
+        if current == desired:
             return current
         if self.get_mode():
             raise ProtocolError("Upload control requires normal mode; select it manually before activation")
@@ -102,34 +91,4 @@ class QBittorrent:
         confirmed = self.get_upload_limit()
         if self.get_mode() or confirmed != desired:
             raise ProtocolError("Upload cap change could not be verified; will re-read next poll")
-        return confirmed
-
-    def ensure_mode(self, desired: bool, *, dry_run=True, before_write=None) -> bool:
-        """Return observed mode; log/simulate outside this method for dry-run."""
-        current = self.get_mode()
-        if current == desired or dry_run:
-            return current
-        if before_write is not None and not before_write(current):
-            return current
-        if self._explicit_set:
-            try:
-                self._request(
-                    "/api/v2/transfer/setSpeedLimitsMode", method="POST",
-                    form={"mode": int(desired)},
-                )
-            except HttpStatus as exc:
-                if exc.status not in {404, 405}:
-                    raise
-                self._explicit_set = False
-                # Endpoint unsupported: re-read before using non-idempotent toggle.
-                current = self.get_mode()
-                if current != desired:
-                    if before_write is not None and not before_write(current):
-                        return current
-                    self._request("/api/v2/transfer/toggleSpeedLimitsMode", method="POST", form={})
-        else:
-            self._request("/api/v2/transfer/toggleSpeedLimitsMode", method="POST", form={})
-        confirmed = self.get_mode()
-        if confirmed != desired:
-            raise ProtocolError("qBittorrent mode change could not be verified; will re-read next poll")
         return confirmed

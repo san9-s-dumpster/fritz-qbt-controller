@@ -1,5 +1,5 @@
 [Unit]
-Description=qBittorrent speed mode from FRITZ!Box upstream segment utilization
+Description=qBittorrent upload cap from FRITZ!Box upstream utilization
 StartLimitIntervalSec=300
 StartLimitBurst=5
 

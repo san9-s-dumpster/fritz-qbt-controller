@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from fritz_qbt.docsis import ModulationGuard, parse_upstream_channels
+from fritz_qbt.docsis import parse_upstream_channels
 from fritz_qbt.errors import AuthenticationError, HttpStatus, ProtocolError
 from fritz_qbt.fritzbox import FritzBox
 from tests.test_fritzbox import session
@@ -23,12 +23,10 @@ class ChannelParsingTests(unittest.TestCase):
         self.assertEqual([row.gross_mbps for row in result.channels], [25.6, 25.6, 20.48, 30.72])
         self.assertAlmostEqual(result.gross_mbps, 102.4)
         self.assertEqual(result.ofdma_count, 1)
-        self.assertTrue(all(row.symbol_rate_assumed for row in result.channels))
 
     def test_reported_rate_is_used_instead_of_default(self):
         result = parse_upstream_channels(channels(("64QAM",), rate="2560"))
         self.assertEqual(result.gross_mbps, 15.36)
-        self.assertFalse(result.channels[0].symbol_rate_assumed)
         self.assertEqual(parse_upstream_channels(channels(("64QAM",)), 2560).gross_mbps, 15.36)
 
     def test_qam_variants_and_qpsk_are_understood(self):
@@ -56,7 +54,6 @@ class ChannelParsingTests(unittest.TestCase):
             with self.subTest(value=value):
                 result = parse_upstream_channels(channels(rate=value))
                 self.assertIsNone(result.gross_mbps)
-                self.assertFalse(result.channels[0].symbol_rate_assumed)
 
     def test_missing_empty_malformed_and_duplicate_tables_fail_safely(self):
         original = channels()
@@ -123,38 +120,3 @@ class ChannelAuthenticationTests(unittest.TestCase):
         client._sid = "0123456789abcdef"
         with self.assertRaises(ProtocolError):
             client.read_channels()
-
-
-class ModulationGuardTests(unittest.TestCase):
-    def test_one_low_channel_triggers_even_if_other_channels_are_healthy(self):
-        for modulation in ("8QAM", "4QAM", "QPSK", "BPSK"):
-            snapshot = parse_upstream_channels(channels(("64QAM", "32QAM", "16QAM", modulation)))
-            with self.subTest(modulation=modulation):
-                decision = ModulationGuard().observe(snapshot)
-                self.assertEqual(decision.emergency, modulation != "8QAM")
-                self.assertIn("upstream modulation", decision.reason)
-
-    def test_critical_or_unknown_channels_override_an_8qam_ceiling(self):
-        for modulations in (("8QAM", "4QAM", "64QAM", "64QAM"),
-                            ("8QAM", "unknown", "64QAM", "64QAM"),
-                            ("8QAM", "64QAM", "64QAM")):
-            with self.subTest(modulations=modulations):
-                self.assertTrue(ModulationGuard(4).observe(parse_upstream_channels(channels(modulations))).emergency)
-
-    def test_all_channels_at_16_or_better_are_required_for_recovery(self):
-        guard = ModulationGuard(4)
-        self.assertIsNone(guard.observe(parse_upstream_channels(channels(("16QAM", "32QAM", "64QAM", "16QAM")))))
-        self.assertIn("unknown", guard.observe(parse_upstream_channels(channels(("unknown",) * 4))).reason)
-        self.assertIn("incomplete", guard.observe(parse_upstream_channels(channels(("64QAM",) * 3))).reason)
-        self.assertIn("unavailable", guard.observe(None).reason)
-
-    def test_a_disappearing_channel_is_not_treated_as_recovery(self):
-        guard = ModulationGuard()
-        self.assertIsNotNone(guard.observe(parse_upstream_channels(channels(("4QAM",) + ("64QAM",) * 3))))
-        self.assertIn("incomplete", guard.observe(parse_upstream_channels(channels(("64QAM",) * 3))).reason)
-        self.assertIsNone(guard.observe(parse_upstream_channels(channels(("16QAM",) * 4))))
-
-    def test_modulation_guard_does_not_require_symbol_rates(self):
-        snapshot = parse_upstream_channels(channels(rate="invalid"))
-        self.assertIsNone(snapshot.gross_mbps)
-        self.assertIsNone(ModulationGuard().observe(snapshot))

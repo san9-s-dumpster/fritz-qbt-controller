@@ -32,14 +32,14 @@ Timing fields are required; the last non-null total upstream sample retains its
 own derived timestamp. The optional `own.upstream` reading is selected at that
 **same index**, never independently by its latest non-null value. Missing,
 ambiguous, mismatched, non-finite or out-of-range own data is unavailable, while
-a valid total reading remains usable by the existing control strategies.
+a valid total reading remains usable for the upload calculation.
 
 If the total upstream and downstream arrays have different lengths, the client
 waits one second and retries the segment GET once with a fresh response. It logs
 `Segment series lengths do not match; retrying once in 1s`. Both responses must
 pass the same validation; persistent mismatch follows the normal failed-poll
 backoff and preserves the cap. A successful retry stays within the current poll
-and does not clear upload history or recovery. Other invalid data and connection
+and preserves upload history. Other invalid data and connection
 errors do not receive this extra retry, and SID renewal remains limited to once
 per read. No qBittorrent setting commands are retried.
 
@@ -83,33 +83,19 @@ passes freshness checks. There is no rescaling from 0–1 or 0–255.
 
 ## qBittorrent interface
 
-The official documentation also describes GET `/api/v2/transfer/info`:
-`up_info_data` is uploaded bytes in the current session and `up_info_speed` is
-instantaneous bytes per second. The controller can collect the session counter
-without changing settings. Window measurements count only differences between
-requests wholly inside the selected window, divide by its full duration, and
-exclude uncertain boundary bytes. Counter decreases, long observation gaps,
-failed reads and host clock corrections invalidate the history. Instantaneous
-speed and a configured upload cap are not credited as uploaded bytes.
+The controller reads `up_info_data` from GET `/api/v2/transfer/info`. It uses
+counter differences from requests inside the router sample interval to estimate
+qBittorrent's contribution. Counter decreases, long observation gaps, failed
+reads and host clock corrections invalidate the history.
 
-[Official Web API documentation](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29)
-specifies POST `/api/v2/auth/login`, the SID session cookie, a matching Referer,
-GET `/api/v2/transfer/speedLimitsMode` (0/1), and POST
-`/api/v2/transfer/toggleSpeedLimitsMode`.
-[Current authentication source](https://github.com/qbittorrent/qBittorrent/blob/master/src/webui/webapplication.cpp)
-uses cookies named `QBT_SID_<server port>`. On the local qBittorrent 5.2.4
-(Web API 2.15.1), successful login returned an empty body and `QBT_SID_8080`;
-an authenticated mode read then succeeded. The controller supports both this
-format and older `Ok.`/`SID` responses, while requiring a non-empty, unexpired
-session cookie. Empty responses alone do not count as authentication success.
-[Current source](https://github.com/qbittorrent/qBittorrent/blob/master/src/webui/api/transfercontroller.cpp)
-also implements POST `setSpeedLimitsMode` with `mode=0` or `mode=1`. The controller
-tries that explicit setter; on 404/405 it re-reads and uses the older toggle.
-Both paths read the resulting mode for verification. Network errors do not cause
-an immediate mutation retry. The next poll first reads the current mode.
+The Web API uses POST `/api/v2/auth/login` with a matching Referer and a session
+cookie. The local qBittorrent 5.2.4 returned an empty success body with
+`QBT_SID_8080`. Older `Ok.` responses with `SID` cookies are also supported.
+A successful login requires a non-empty, unexpired cookie.
+[qBittorrent Web API documentation](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29)
 
-Regression tests cover both login formats using simulated servers, including
-empty 200/204 responses, cookie reuse, and expired or missing cookies. An
-authenticated dry-run on the local router and qBittorrent also succeeded.
-Actual mode changes have only been tested against simulated servers; no local
-qBittorrent preferences or speed modes were changed during these checks.
+GET `/api/v2/transfer/speedLimitsMode` checks that the normal profile is active.
+GET `/api/v2/transfer/uploadLimit` reads its current cap. The only settings
+write is POST `/api/v2/transfer/setUploadLimit` with a whole KiB/s rate expressed
+in bytes per second. The controller reads the cap and mode back to verify the
+write and waits for the next poll if the HTTP outcome is uncertain.

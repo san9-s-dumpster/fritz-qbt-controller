@@ -36,7 +36,7 @@ class SegmentTests(unittest.TestCase):
         body["data"][0]["upstream"] = [20, None]
         self.assertIsNone(parse_segment(body).own_upstream_percent)
 
-    def test_bad_optional_own_preserves_valid_total_emergency(self):
+    def test_bad_optional_own_preserves_valid_total(self):
         for value in (None, True, "20", -1, 81, float("nan"), float("inf")):
             body = segment([80])
             body["data"][0]["upstream"] = [value]

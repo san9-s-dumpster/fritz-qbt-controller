@@ -35,9 +35,9 @@ class ConfigTests(unittest.TestCase):
         settings = self.load()
         self.assertEqual(settings.fritzbox.username, "router-user")
         self.assertEqual(settings.qbittorrent.password, "test-qbt-secret")
-        self.assertEqual(settings.enable_at, 60)
-        self.assertEqual(settings.disable_at, 45)
-        self.assertEqual(settings.min_hold_seconds, 180)
+        self.assertEqual(settings.poll_seconds, 60)
+        self.assertEqual(settings.poll_phase_seconds, 5)
+        self.assertEqual(settings.stats_poll_seconds, 5)
         self.assertNotIn("test-qbt-secret", repr(settings))
 
     def test_relative_password_file_and_preserved_whitespace(self):
@@ -45,151 +45,40 @@ class ConfigTests(unittest.TestCase):
         settings = self.load(CONFIG.replace('[fritzbox]', '[fritzbox]\npassword_file="password.txt"'))
         self.assertEqual(settings.fritzbox.password, " space & + secret ")
 
-    def test_custom_thresholds_and_optional_zero_hold(self):
-        settings = self.load(CONFIG + '[control]\nenable_at=70\ndisable_at=30\nmin_hold_seconds=0\n')
-        self.assertEqual((settings.enable_at, settings.disable_at, settings.min_hold_seconds), (70, 30, 0))
-
-    def test_optional_poll_phase_and_validation(self):
-        self.assertIsNone(self.load().poll_phase_seconds)
-        self.assertEqual(self.load(CONFIG + '[control]\npoll_phase_seconds=5').poll_phase_seconds, 5)
+    def test_poll_phase_validation(self):
+        self.assertEqual(self.load(CONFIG + '[control]\npoll_phase_seconds=0').poll_phase_seconds, 0)
         for phase in ('-1', '60', 'true', 'nan'):
             with self.subTest(phase=phase), self.assertRaises(ConfigError):
                 self.load(CONFIG + '[control]\npoll_phase_seconds=' + phase)
 
-    def test_tiers_are_opt_in_with_80_percent_emergency(self):
-        self.assertEqual(self.load().strategy, "mode")
-        settings = self.load(CONFIG + '[control]\nstrategy="tiers"\n')
-        self.assertEqual(settings.tiers.node_capacity_mbps, 80)
-        self.assertEqual(settings.tiers.emergency_at, 80)
-        self.assertEqual(settings.tiers.emergency_upload_kbps, 10)
-
-    def test_shipped_samples_load_with_local_credential_sources(self):
+    def test_shipped_example_loads_with_password_files(self):
         root = Path(__file__).resolve().parent.parent
-        for name, strategy in (("config.example.toml", "mode"), ("config.tiers.example.toml", "tiers"),
-                               ("config.adaptive.example.toml", "adaptive")):
-            text = (root / name).read_text(encoding="utf-8")
-            text = text.replace('password_file = "secrets/fritz-password"', 'password_env = "FRITZ_PASSWORD"')
-            text = text.replace('password_file = "secrets/qbt-password"', 'password_env = "QBT_PASSWORD"')
-            with self.subTest(name=name):
-                self.assertEqual(self.load(text).strategy, strategy)
+        text = (root / "config.example.toml").read_text(encoding="utf-8")
+        secrets = self.path.parent / "secrets"
+        secrets.mkdir()
+        (secrets / "fritz-password").write_text("mock-router\n", encoding="utf-8")
+        (secrets / "qbt-password").write_text("mock-qbt\n", encoding="utf-8")
+        settings = self.load(text)
+        self.assertEqual(settings.own_connection_mbps, 80)
+        self.assertEqual(settings.expected_upstream_channels, 0)
 
-    def test_custom_tiers(self):
-        settings = self.load(CONFIG + '[tiers]\nnode_capacity_mbps=40\nemergency_at=90\n'
-                             'bands=[{at=0,upload_kbps=500},{at=50,upload_kbps=50}]')
-        self.assertEqual(settings.tiers.bands[1].upload_kbps, 50)
-
-    def test_adaptive_shadow_is_separate_and_disabled_by_default(self):
-        self.assertFalse(self.load().adaptive.shadow_enabled)
-        settings = self.load(CONFIG + '[control]\nstrategy="tiers"\n'
-                             '[adaptive]\nshadow_enabled=true\nown_connection_mbps=40\n')
-        self.assertEqual(settings.strategy, "tiers")
-        self.assertEqual(settings.adaptive.own_connection_mbps, 40)
-        self.assertEqual(settings.adaptive.recovery_seconds, 180)
-
-    def test_invalid_adaptive_settings_are_rejected(self):
-        for extra in ('shadow_enabled=1', 'shadow_enabled="true"', 'target_percent=80',
-                      'own_connection_mbps=0', 'uplink_fraction=2', 'stats_poll_seconds=0',
-                      'window_end_offset_seconds=60', 'cap_step_kbps=501', 'unknown=1',
-                      'ramp_headroom_fraction=nan', 'recovery_seconds=-1',
-                      'startup_budget_fraction=-1', 'startup_budget_fraction=1.1',
-                      'startup_budget_fraction=true', 'startup_budget_fraction=nan'):
-            with self.subTest(extra=extra), self.assertRaises(ConfigError):
-                self.load(CONFIG + '[control]\nstrategy="tiers"\n[adaptive]\n' + extra)
-        with self.assertRaises(ConfigError):
-            self.load(CONFIG + '[adaptive]\nshadow_enabled=true')
-
-    def test_adaptive_is_third_strategy_and_does_not_require_shadow_enabled(self):
-        settings = self.load(CONFIG + '[control]\nstrategy="adaptive"')
-        self.assertEqual(settings.strategy, "adaptive")
-        self.assertFalse(settings.adaptive.shadow_enabled)
-        self.assertEqual(settings.adaptive.target_percent, 75)
-        self.assertEqual(settings.adaptive.startup_budget_fraction, 0.5)
-
-    def test_startup_fraction_can_be_changed_or_disabled(self):
-        for fraction in (0, 0.25, 1):
-            with self.subTest(fraction=fraction):
-                settings = self.load(CONFIG + '[control]\nstrategy="adaptive"\n[adaptive]\n'
-                                     f'startup_budget_fraction={fraction}')
-                self.assertEqual(settings.adaptive.startup_budget_fraction, fraction)
-
-    def test_invalid_tiers_fail_cleanly(self):
-        entries = ('node_capacity_mbps=0', 'emergency_at=70', 'reserve_percent=80',
-                   'hysteresis_percent=80', 'release_seconds=-1', 'emergency_upload_kbps=0',
-                   'emergency_upload_kbps=100', 'bands=[]', 'bands=2', 'bands=[{}]',
-                   'bands=[{at=1,upload_kbps=500}]',
-                   'bands=[{at=0,upload_kbps=500},{at=50,upload_kbps=600}]',
-                   'bands=[{at=0,upload_kbps=500},{at=0,upload_kbps=50}]',
-                   'bands=[{at=0,upload_kbps=500},{at=80,upload_kbps=50}]',
-                   'bands=[{at=0,upload_kbps=true}]', 'unknown=1', 'emergency_at=nan')
-        for entry in entries:
-            with self.subTest(entry=entry), self.assertRaises(ConfigError):
-                self.load(CONFIG + '[tiers]\n' + entry)
-        with self.assertRaises(ConfigError):
-            self.load(CONFIG + '[control]\nstrategy="something"')
-
-    def test_dynamic_docsis_capacity_is_opt_in_and_numeric_strategies_only(self):
-        self.assertFalse(self.load().docsis.dynamic_capacity)
-        settings = self.load(CONFIG + '[control]\nstrategy="adaptive"\n[docsis]\ndynamic_capacity=true')
-        self.assertTrue(settings.docsis.dynamic_capacity)
-        self.assertEqual(settings.docsis.capacity_efficiency, 0.8)
-        with self.assertRaises(ConfigError):
-            self.load(CONFIG + '[docsis]\ndynamic_capacity=true')
-
-    def test_modulation_guard_is_independent_and_validated(self):
-        self.assertFalse(self.load().docsis.modulation_guard)
-        settings = self.load(CONFIG + '[control]\nstrategy="tiers"\n[docsis]\n'
-                             'modulation_guard=true\nexpected_upstream_channels=4')
-        self.assertTrue(settings.docsis.modulation_guard)
-        self.assertFalse(settings.docsis.dynamic_capacity)
-        self.assertEqual(settings.docsis.expected_upstream_channels, 4)
-        self.assertEqual(settings.docsis.degraded_target_percent, 70)
-        self.assertEqual(settings.docsis.degraded_ramp_upload_kbps, 250)
-        self.assertEqual(settings.docsis.degraded_ramp_headroom_fraction, 0.125)
-        self.assertEqual(settings.docsis.healthy_hold_seconds, 180)
-        for entry in ('modulation_guard=1', 'expected_upstream_channels=true',
+    def test_invalid_docsis_values_are_rejected(self):
+        for entry in ('default_symbol_rate_ksps=5.12', 'default_symbol_rate_ksps=5120000',
+                      'max_channel_age_seconds=0', 'unknown=1', 'expected_upstream_channels=true',
                       'expected_upstream_channels=-1', 'expected_upstream_channels=65',
                       'expected_upstream_channels=4.0'):
             with self.subTest(entry=entry), self.assertRaises(ConfigError):
-                self.load(CONFIG + '[control]\nstrategy="tiers"\n[docsis]\n' + entry)
-        with self.assertRaises(ConfigError):
-            self.load(CONFIG + '[docsis]\nmodulation_guard=true')
-
-    def test_invalid_docsis_settings_are_rejected(self):
-        for entry in ('dynamic_capacity=1', 'capacity_efficiency=0', 'capacity_efficiency=1.1',
-                      'capacity_efficiency=nan', 'default_symbol_rate_ksps=5.12',
-                      'default_symbol_rate_ksps=5120000', 'max_sample_age_seconds=0', 'unknown=1',
-                      'degraded_target_percent=0', 'degraded_target_percent=101',
-                      'degraded_ramp_upload_kbps=0', 'degraded_ramp_headroom_fraction=0',
-                      'degraded_ramp_headroom_fraction=1.1', 'healthy_hold_seconds=-1',
-                      'healthy_hold_seconds=true', 'degraded_target_percent=nan'):
-            with self.subTest(entry=entry), self.assertRaises(ConfigError):
-                self.load(CONFIG + '[control]\nstrategy="adaptive"\n[docsis]\n' + entry)
-
-    def test_obsolete_8qam_cap_has_clear_migration_error(self):
-        with self.assertRaisesRegex(ConfigError, "degraded_upload_kbps is obsolete"):
-            self.load(CONFIG + '[control]\nstrategy="adaptive"\n[docsis]\ndegraded_upload_kbps=300')
-
-    def test_cautious_ramp_must_fit_adaptive_step_when_active(self):
-        with self.assertRaisesRegex(ConfigError, "degraded ramp"):
-            self.load(CONFIG + '[control]\nstrategy="adaptive"\n[docsis]\n'
-                      'modulation_guard=true\ndegraded_ramp_upload_kbps=10')
-        self.load(CONFIG + '[control]\nstrategy="tiers"\n[docsis]\n'
-                  'modulation_guard=true\ndegraded_ramp_upload_kbps=10')
-
-    def test_rejects_equal_or_reversed_hysteresis(self):
-        for low in (60, 70):
-            with self.subTest(low=low), self.assertRaises(ConfigError):
-                self.load(CONFIG + f'[control]\ndisable_at={low}\n')
+                self.load(CONFIG + '[docsis]\n' + entry)
 
     def test_rejects_invalid_numbers(self):
-        for entry in ('poll_seconds=0', 'min_hold_seconds=-1', 'enable_at=101',
-                      'timeout_seconds=true', 'disable_at=nan', 'enable_at=inf',
+        for entry in ('poll_seconds=0', 'stats_poll_seconds=0', 'own_connection_mbps=inf',
+                      'timeout_seconds=true', 'future_tolerance_seconds=nan',
                       'poll_seconds="60"', 'error_backoff_max_seconds=30'):
             with self.subTest(entry=entry), self.assertRaises(ConfigError):
                 self.load(CONFIG + '[control]\n' + entry)
 
     def test_rejects_unknown_or_inline_secret_settings(self):
-        for extra in ('[control]\nenbale_at=60', '[unexpected]\n', 'password="secret"'):
+        for extra in ('[control]\nunknown=60', '[tiers]\n', 'password="secret"'):
             text = CONFIG + extra if not extra.startswith('password') else CONFIG.replace(
                 '[fritzbox]', '[fritzbox]\n' + extra,
             )

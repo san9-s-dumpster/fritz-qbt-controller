@@ -8,24 +8,21 @@ from fritz_qbt.qbittorrent import QBittorrent
 
 
 class QbtTests(unittest.TestCase):
-    def test_transfer_stats_reads_actual_bytes_not_configured_cap(self):
-        client, http = self.client([b'{"up_info_data":123456,"up_info_speed":1000,"up_rate_limit":0}'])
-        stats = client.get_transfer_stats()
-        self.assertEqual((stats.uploaded_bytes, stats.upload_bytes_per_second), (123456, 1000))
+    def test_reads_session_upload_bytes(self):
+        client, http = self.client([b'{"up_info_data":123456}'])
+        self.assertEqual(client.get_uploaded_bytes(), 123456)
         self.assertEqual(http.request.call_args.args, ("/api/v2/transfer/info",))
         self.assertEqual(http.request.call_args.kwargs["method"], "GET")
 
-    def test_transfer_stats_rejects_missing_or_invalid_counters(self):
-        for field in ("up_info_data", "up_info_speed"):
-            for value in (None, True, -1, "100", 1.5):
-                body = {"up_info_data": 100, "up_info_speed": 0, field: value}
-                client, _ = self.client([json.dumps(body).encode()])
-                with self.subTest(field=field, value=value), self.assertRaises(ProtocolError):
-                    client.get_transfer_stats()
+    def test_rejects_missing_or_invalid_upload_counter(self):
+        for value in (None, True, -1, "100", 1.5):
+            client, _ = self.client([json.dumps({"up_info_data": value}).encode()])
+            with self.subTest(value=value), self.assertRaises(ProtocolError):
+                client.get_uploaded_bytes()
         for body in (b"[]", b"{}", b"invalid"):
             client, _ = self.client([body])
             with self.subTest(body=body), self.assertRaises(ProtocolError):
-                client.get_transfer_stats()
+                client.get_uploaded_bytes()
 
     def client(self, replies, *, logged_in=True, cookie_name="SID", cookie_expires=None):
         http = Mock()
@@ -106,64 +103,6 @@ class QbtTests(unittest.TestCase):
         self.assertTrue(client.get_mode())
         self.assertEqual(http.request.call_count, 3)
 
-    def test_already_correct_does_not_send_command(self):
-        client, http = self.client([b"1"])
-        self.assertTrue(client.ensure_mode(True, dry_run=False))
-        self.assertEqual(http.request.call_count, 1)
-
-    def test_dry_run_never_sends_command(self):
-        client, http = self.client([b"0"])
-        self.assertFalse(client.ensure_mode(True))
-        self.assertEqual(http.request.call_count, 1)
-
-    def test_explicit_set_then_verify(self):
-        client, http = self.client([b"0", b"", b"1"])
-        self.assertTrue(client.ensure_mode(True, dry_run=False))
-        post = http.request.call_args_list[1]
-        self.assertEqual(post.args, ("/api/v2/transfer/setSpeedLimitsMode",))
-        self.assertEqual(post.kwargs["form"], {"mode": 1})
-        self.assertEqual(post.kwargs["method"], "POST")
-
-    def test_legacy_endpoint_fallback_reads_before_toggle(self):
-        client, http = self.client([b"0", HttpStatus(404), b"0", b"", b"1"])
-        self.assertTrue(client.ensure_mode(True, dry_run=False))
-        paths = [c.args[0] for c in http.request.call_args_list]
-        self.assertEqual(paths, ["/api/v2/transfer/speedLimitsMode", "/api/v2/transfer/setSpeedLimitsMode",
-                                 "/api/v2/transfer/speedLimitsMode", "/api/v2/transfer/toggleSpeedLimitsMode",
-                                 "/api/v2/transfer/speedLimitsMode"])
-
-    def test_fallback_rechecks_external_change(self):
-        client, http = self.client([b"0", HttpStatus(404), b"1", b"1"])
-        self.assertTrue(client.ensure_mode(True, dry_run=False))
-        self.assertNotIn("/api/v2/transfer/toggleSpeedLimitsMode", [c.args[0] for c in http.request.call_args_list])
-
-    def test_cached_legacy_support_uses_only_one_guarded_toggle(self):
-        client, http = self.client([b"1", b"", b"0"])
-        client._explicit_set = False
-        self.assertFalse(client.ensure_mode(False, dry_run=False))
-        self.assertEqual(http.request.call_count, 3)
-
-    def test_ambiguous_timeout_does_not_retry_toggle(self):
-        client, http = self.client([b"0", TransportError("timeout"), b"1"])
-        client._explicit_set = False
-        with self.assertRaises(TransportError):
-            client.ensure_mode(True, dry_run=False)
-        self.assertEqual(http.request.call_count, 2)
-        # Next poll observes the applied change and issues no second toggle.
-        self.assertTrue(client.ensure_mode(True, dry_run=False))
-        self.assertEqual(http.request.call_count, 3)
-
-    def test_unverified_change_fails_without_repeating(self):
-        client, http = self.client([b"0", b"", b"0"])
-        with self.assertRaises(ProtocolError):
-            client.ensure_mode(True, dry_run=False)
-        self.assertEqual(http.request.call_count, 3)
-
-    def test_expired_read_session_renews_once(self):
-        client, http = self.client([HttpStatus(403), b"Ok.", b"1"])
-        self.assertTrue(client.get_mode())
-        self.assertEqual(http.request.call_count, 3)
-
     def test_repeated_access_denial_does_not_loop(self):
         client, http = self.client([HttpStatus(403), b"Ok.", HttpStatus(403)])
         with self.assertRaises(AuthenticationError):
@@ -172,18 +111,11 @@ class QbtTests(unittest.TestCase):
         self.assertFalse(client._authenticated)
 
     def test_expired_mutation_is_not_retried(self):
-        client, http = self.client([b"0", HttpStatus(403)])
+        client, http = self.client([b"0", b"0", HttpStatus(403)])
         with self.assertRaises(HttpStatus):
-            client.ensure_mode(True, dry_run=False)
-        self.assertEqual(http.request.call_count, 2)
+            client.ensure_upload_limit(9216)
+        self.assertEqual(http.request.call_count, 3)
         self.assertFalse(client._authenticated)
-
-    def test_server_error_does_not_fallback_to_toggle(self):
-        client, http = self.client([b"0", HttpStatus(500)])
-        with self.assertRaises(HttpStatus):
-            client.ensure_mode(True, dry_run=False)
-        self.assertTrue(client._explicit_set)
-        self.assertEqual(http.request.call_count, 2)
 
     def test_rejects_invalid_mode(self):
         for value in (b"", b"true", b"2", b"<html>login</html>"):
@@ -191,62 +123,48 @@ class QbtTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ProtocolError):
                 client.get_mode()
 
-    def test_prewrite_freshness_guard_can_veto(self):
-        client, http = self.client([b"0"])
-        self.assertFalse(client.ensure_mode(True, dry_run=False, before_write=lambda _: False))
-        self.assertEqual(http.request.call_count, 1)
-
-    def test_fallback_rechecks_guard_before_toggle(self):
-        client, http = self.client([b"0", HttpStatus(404), b"0"])
-        guard = Mock(side_effect=[True, False])
-        self.assertFalse(client.ensure_mode(True, dry_run=False, before_write=guard))
-        self.assertEqual(http.request.call_count, 3)
-        self.assertEqual(guard.call_count, 2)
-
     def test_upload_cap_is_set_in_bytes_and_verified(self):
         client, http = self.client([b"0", b"0", b"", b"9216", b"0"])
-        self.assertEqual(client.ensure_upload_limit(9216, dry_run=False), 9216)
+        self.assertEqual(client.ensure_upload_limit(9216), 9216)
         post = http.request.call_args_list[2]
         self.assertEqual(post.args, ("/api/v2/transfer/setUploadLimit",))
         self.assertEqual(post.kwargs["form"], {"limit": 9216})
         self.assertEqual(post.kwargs["method"], "POST")
 
-    def test_upload_cap_dry_run_and_matching_value_never_write(self):
-        for reply, dry_run in ((b"0", True), (b"9216", False)):
-            client, http = self.client([reply])
-            with self.subTest(reply=reply):
-                self.assertEqual(client.ensure_upload_limit(9216, dry_run=dry_run), int(reply))
-                self.assertEqual(http.request.call_count, 1)
+    def test_matching_upload_cap_never_writes(self):
+        client, http = self.client([b"9216"])
+        self.assertEqual(client.ensure_upload_limit(9216), 9216)
+        self.assertEqual(http.request.call_count, 1)
 
     def test_upload_cap_refuses_alternative_profile(self):
         client, http = self.client([b"0", b"1"])
         with self.assertRaises(ProtocolError):
-            client.ensure_upload_limit(9216, dry_run=False)
+            client.ensure_upload_limit(9216)
         self.assertEqual(http.request.call_count, 2)
 
     def test_upload_cap_guard_can_veto(self):
         client, http = self.client([b"0", b"0"])
-        self.assertEqual(client.ensure_upload_limit(9216, dry_run=False, before_write=lambda _: False), 0)
+        self.assertEqual(client.ensure_upload_limit(9216, before_write=lambda _: False), 0)
         self.assertEqual(http.request.call_count, 2)
 
     def test_ambiguous_upload_cap_write_is_not_retried(self):
         client, http = self.client([b"0", b"0", TransportError("lost response"), b"9216"])
         with self.assertRaises(TransportError):
-            client.ensure_upload_limit(9216, dry_run=False)
-        self.assertEqual(client.ensure_upload_limit(9216, dry_run=False), 9216)
+            client.ensure_upload_limit(9216)
+        self.assertEqual(client.ensure_upload_limit(9216), 9216)
         self.assertEqual(http.request.call_count, 4)
 
     def test_unverified_upload_cap_or_profile_change_fails(self):
         for confirmed, mode in ((b"1000", b"0"), (b"9216", b"1")):
             client, _ = self.client([b"0", b"0", b"", confirmed, mode])
             with self.subTest(confirmed=confirmed, mode=mode), self.assertRaises(ProtocolError):
-                client.ensure_upload_limit(9216, dry_run=False)
+                client.ensure_upload_limit(9216)
 
     def test_unlimited_or_unrepresentable_caps_cannot_be_sent(self):
         for limit in (0, -1, 1, 10000, True, 9216.0, 2**31):
             client, http = self.client([])
             with self.subTest(limit=limit), self.assertRaises(ProtocolError):
-                client.ensure_upload_limit(limit, dry_run=False)
+                client.ensure_upload_limit(limit)
             http.request.assert_not_called()
 
     def test_invalid_upload_reads_fail_and_old_unlimited_normalizes_to_zero(self):

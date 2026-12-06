@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fritz-qbt-controller"
 version = "0.1.0"
-description = "Control qBittorrent's speed mode from FRITZ!Box cable upstream segment load"
+description = "Set the qBittorrent upload cap from FRITZ!Box upstream utilization"
 requires-python = ">=3.11"
 dependencies = []
 

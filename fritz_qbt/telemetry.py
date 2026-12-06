@@ -12,13 +12,6 @@ class CounterReading:
     uploaded_bytes: int
 
 
-@dataclass(frozen=True)
-class UploadWindow:
-    bytes_per_second: float
-    covered_seconds: float
-    duration_seconds: float
-
-
 class UploadHistory:
     def __init__(self, *, max_gap_seconds=15, retention_seconds=900):
         self.max_gap_seconds = max_gap_seconds
@@ -50,7 +43,7 @@ class UploadHistory:
         while self.readings and self.readings[0].finished_at < finished_at - self.retention_seconds:
             self.readings.popleft()
 
-    def window(self, start, end) -> UploadWindow | None:
+    def average(self, start, end) -> float | None:
         """Count only bytes bracketed by requests wholly inside the given window.
 
         No interpolation or extrapolation: uncertain boundary bytes earn no
@@ -73,4 +66,4 @@ class UploadHistory:
             return None
         # A session reset/gap/clock correction clears history in add().
         uploaded = inside[-1].uploaded_bytes - inside[0].uploaded_bytes
-        return UploadWindow(uploaded / duration, covered, duration)
+        return uploaded / duration

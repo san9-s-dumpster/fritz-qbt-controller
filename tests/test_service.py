@@ -4,10 +4,11 @@ import unittest
 from unittest.mock import Mock
 
 from fritz_qbt.config import Endpoint, Settings
+from fritz_qbt.docsis import parse_upstream_channels
 from fritz_qbt.errors import LoginBlocked, TransportError
 from fritz_qbt.fritzbox import Sample
-from fritz_qbt.qbittorrent import QBittorrent
 from fritz_qbt.service import Controller
+from tests.test_docsis import channels
 
 
 class Clock:
@@ -20,231 +21,187 @@ class Clock:
 
 
 class FakeQbt:
-    def __init__(self, clock, mode=False):
-        self.mode = mode
-        self.clock = clock
-        self.commands = []
-        self.reads = 0
-        self.error = None
+    def __init__(self):
+        self.limit = 0
+        self.mode = False
+        self.cap_commands = []
+        self.get_uploaded_bytes = Mock(return_value=20_000_000)
 
     def get_mode(self):
-        self.reads += 1
-        if self.error:
-            raise self.error
         return self.mode
 
-    def ensure_mode(self, desired, *, dry_run=True, before_write=None):
-        current = self.get_mode()
-        if not dry_run and current != desired and (before_write is None or before_write(current)):
-            self.commands.append(desired)
-            self.mode = desired
-        return self.mode
+    def get_upload_limit(self):
+        return self.limit
+
+    def ensure_upload_limit(self, desired, *, before_write=None):
+        if self.limit != desired and (before_write is None or before_write(self.limit)):
+            self.cap_commands.append(desired)
+            self.limit = desired
+        return self.limit
 
 
 class ServiceTests(unittest.TestCase):
     def setUp(self):
-        endpoint = Endpoint("http://example.invalid", "test-user", "test-password")
-        self.settings = Settings(endpoint, endpoint)
+        endpoint = Endpoint("http://example.invalid", "test-user", "test-secret")
         self.clock = Clock()
         self.fritz = Mock()
-        self.qbt = FakeQbt(self.clock)
-        self.controller = Controller(self.settings, self.fritz, self.qbt, dry_run=False,
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("16QAM",) * 4, rate=5000))
+        self.qbt = FakeQbt()
+        self.controller = Controller(Settings(endpoint, endpoint),
+                                     self.fritz, self.qbt, dry_run=False,
                                      wall_clock=lambda: self.clock.wall, monotonic=lambda: self.clock.mono)
 
-    def poll(self, value, age=0):
-        self.fritz.read_sample.return_value = Sample(self.clock.wall - age, value)
+    def poll(self, total=40, own=None, age=0):
+        self.fritz.read_sample.return_value = Sample(self.clock.wall - age, total, own)
         return self.controller.poll_once()
 
-    def test_complete_hysteresis_and_hold_sequence(self):
-        self.assertTrue(self.poll(60))
-        self.clock.advance(60)
-        self.assertTrue(self.poll(59))
-        self.clock.advance(60)
-        self.assertTrue(self.poll(45))
-        self.assertEqual(self.qbt.commands, [True])
-        self.clock.advance(60)
-        self.assertTrue(self.poll(45))
-        self.assertEqual(self.qbt.commands, [True, False])
-
-    def test_repeated_fresh_high_samples_do_not_repeat_commands(self):
-        for _ in range(5):
-            self.assertTrue(self.poll(70))
+    def test_uses_each_new_minute_directly_in_both_directions(self):
+        self.qbt.limit = 97 * 1024
+        for total, expected in ((40, 3906 * 1024), (90, 1024), (30, 4882 * 1024)):
+            self.assertTrue(self.poll(total))
+            self.assertEqual(self.qbt.limit, expected)
             self.clock.advance(60)
-        self.assertEqual(self.qbt.commands, [True])
+        self.assertEqual(self.qbt.cap_commands, [3906 * 1024, 1024, 4882 * 1024])
 
-    def test_duplicate_sample_never_decides_again(self):
-        self.assertTrue(self.poll(59))
-        self.clock.advance(60)
-        # Even changed values at an identical timestamp are not a new sample.
-        self.assertTrue(self.poll(90, age=60))
-        self.assertEqual(self.qbt.commands, [])
+    def test_uses_measured_qbittorrent_bytes_from_the_same_interval(self):
+        for second in range(-65, 1, 5):
+            self.controller.upload_history.add(self.clock.wall + second, self.clock.wall + second,
+                                               self.clock.mono + second, (65 + second) * 300_000)
+        # Delay the next stats read because the minute boundary is already observed.
+        self.controller._next_stats_at = self.clock.mono + 5
+        with self.assertLogs("fritz_qbt", level="INFO") as logs:
+            self.assertTrue(self.poll(80, own=10))
+        self.assertEqual(self.qbt.limit, 292 * 1024)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("qBittorrent credit 292.97 KiB/s", logs.output[0])
+        self.assertIn("Cap set from unlimited to 292.00 KiB/s", logs.output[0])
 
-    def test_duplicate_low_sample_does_not_release_after_hold(self):
-        self.qbt.mode = True
-        self.assertTrue(self.poll(40))
-        self.clock.advance(180)
-        # Raise age allowance for this test; timestamp is still a duplicate.
-        self.controller.settings = replace(self.settings, max_sample_age_seconds=300)
-        self.assertTrue(self.poll(40, age=180))
-        self.assertEqual(self.qbt.commands, [])
-        self.clock.advance(1)
-        self.assertTrue(self.poll(40))
-        self.assertEqual(self.qbt.commands, [False])
-
-    def test_stale_sample_preserves_both_modes_without_qbt_request(self):
-        for mode in (False, True):
-            self.qbt.mode = mode
-            with self.subTest(mode=mode), self.assertLogs("fritz_qbt", level="WARNING"):
-                self.assertFalse(self.poll(90 if not mode else 0, age=151))
-            self.assertEqual(self.qbt.mode, mode)
-        self.assertEqual(self.qbt.reads, 0)
-
-    def test_freshness_boundary_is_inclusive(self):
-        self.assertTrue(self.poll(60, age=150))
-        self.assertEqual(self.qbt.commands, [True])
-
-    def test_future_sample_preserves_mode(self):
-        with self.assertLogs("fritz_qbt", level="WARNING"):
-            self.assertFalse(self.poll(90, age=-11))
-        self.assertEqual(self.qbt.commands, [])
-
-    def test_timestamp_regression_preserves_mode(self):
-        self.assertTrue(self.poll(50))
-        with self.assertLogs("fritz_qbt", level="WARNING"):
-            self.assertFalse(self.poll(80, age=1))
-        self.assertEqual(self.qbt.commands, [])
-
-    def test_router_connection_error_preserves_mode(self):
-        self.qbt.mode = True
-        self.fritz.read_sample.side_effect = TransportError("router unavailable")
-        with self.assertLogs("fritz_qbt", level="WARNING"):
-            self.assertFalse(self.controller.poll_once())
-        self.assertTrue(self.qbt.mode)
-        self.assertEqual(self.qbt.reads, 0)
-
-    def test_qbt_connection_error_does_not_mark_sample_processed(self):
-        self.qbt.error = TransportError("qbt unavailable")
-        with self.assertLogs("fritz_qbt", level="WARNING"):
-            self.assertFalse(self.poll(80))
-        self.assertIsNone(self.controller.last_processed)
-        self.qbt.error = None
-        self.assertTrue(self.poll(80))
-        self.assertEqual(self.qbt.commands, [True])
-        self.assertEqual(self.controller.failures, 0)
-
-    def test_default_dry_run_simulates_hold_without_writes(self):
+    def test_dry_run_reports_the_live_cap_and_sends_no_write(self):
+        self.qbt.limit = 97 * 1024
         self.controller.dry_run = True
-        self.assertTrue(self.poll(80))
-        self.clock.advance(60)
-        self.assertTrue(self.poll(40))
-        self.assertTrue(self.controller._simulated_mode)
-        self.clock.advance(120)
-        self.assertTrue(self.poll(40))
-        self.assertFalse(self.controller._simulated_mode)
-        self.assertEqual(self.qbt.commands, [])
+        with self.assertLogs("fritz_qbt", level="INFO") as logs:
+            self.assertTrue(self.poll())
+        self.assertIn("Would set cap from 97.00 KiB/s to 3.81 MiB/s (dry run)", logs.output[0])
+        self.assertEqual(self.qbt.cap_commands, [])
 
-    def test_data_can_expire_during_qbt_state_request(self):
-        self.fritz.read_sample.return_value = Sample(self.clock.wall - 149, 80)
-        original = self.qbt.get_mode
-
-        def delayed():
-            self.clock.advance(2)
-            return original()
-
-        self.qbt.get_mode = delayed
+    def test_unavailable_counters_use_zero_credit(self):
+        self.qbt.get_uploaded_bytes.side_effect = TransportError("unavailable")
         with self.assertLogs("fritz_qbt", level="WARNING"):
-            self.assertFalse(self.controller.poll_once())
-        self.assertEqual(self.qbt.commands, [])
+            self.assertTrue(self.poll(60, own=20))
+        self.assertEqual(self.qbt.cap_commands, [1953 * 1024])
 
-    def test_data_can_expire_during_final_prewrite_read(self):
-        self.fritz.read_sample.return_value = Sample(self.clock.wall - 148, 80)
-        original = self.qbt.get_mode
-
-        def delayed():
-            self.clock.advance(2)
-            return original()
-
-        self.qbt.get_mode = delayed
-        with self.assertLogs("fritz_qbt", level="WARNING"):
-            self.assertFalse(self.controller.poll_once())
-        self.assertEqual(self.qbt.commands, [])
-
-    def test_newly_observed_external_alternative_mode_gets_hold(self):
-        self.assertTrue(self.poll(40))
-        self.assertEqual(self.qbt.commands, [])
+    def test_duplicate_sample_cannot_change_the_cap(self):
+        self.assertTrue(self.poll())
         self.clock.advance(60)
+        self.qbt.limit = 97 * 1024
+        self.assertTrue(self.poll(0, age=60))
+        self.assertEqual(self.qbt.cap_commands, [3906 * 1024])
+        self.assertEqual(self.qbt.limit, 97 * 1024)
+
+    def test_alternative_mode_and_invalid_timestamps_preserve_the_cap(self):
         self.qbt.mode = True
-        self.assertTrue(self.poll(40))
-        self.assertEqual(self.qbt.commands, [])
-        self.clock.advance(180)
-        self.assertTrue(self.poll(40))
-        self.assertEqual(self.qbt.commands, [False])
-
-    def test_ambiguous_applied_toggle_is_reconciled_next_poll(self):
-        http = Mock()
-        http.base_url = "http://localhost:8080"
-        http.request.side_effect = [b"0", b"0", TransportError("lost response"), b"1"]
-        real_qbt = QBittorrent(http, "user", "secret")
-        real_qbt._authenticated = True
-        real_qbt._explicit_set = False
-        self.controller.qbittorrent = real_qbt
         with self.assertLogs("fritz_qbt", level="WARNING"):
-            self.assertFalse(self.poll(80))
-        self.assertTrue(self.poll(80))
-        self.assertEqual(http.request.call_count, 4)
+            self.assertFalse(self.poll())
+        self.qbt.mode = False
+        self.assertTrue(self.poll())
+        for age in (151, -11, 60):
+            with self.subTest(age=age), self.assertLogs("fritz_qbt", level="WARNING"):
+                self.assertFalse(self.poll(0, age=age))
+        self.assertEqual(self.qbt.cap_commands, [3906 * 1024])
 
-    def test_loop_waits_on_fixed_cadence_and_bounded_backoff(self):
-        waits = []
+    def test_final_write_checks_that_the_minute_is_still_fresh(self):
+        original = self.qbt.ensure_upload_limit
+
+        def delayed(*args, **kwargs):
+            self.clock.advance(151)
+            return original(*args, **kwargs)
+
+        self.qbt.ensure_upload_limit = delayed
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertFalse(self.poll())
+        self.assertEqual(self.qbt.cap_commands, [])
+
+    def test_concurrent_manual_cap_change_defers_the_write(self):
+        original = self.qbt.ensure_upload_limit
+
+        def change(*args, **kwargs):
+            self.qbt.limit = 97 * 1024
+            return original(*args, **kwargs)
+
+        self.qbt.ensure_upload_limit = change
+        with self.assertLogs("fritz_qbt", level="INFO") as logs:
+            self.assertTrue(self.poll())
+        self.assertIn("update deferred", logs.output[0])
+        self.assertEqual(self.qbt.cap_commands, [])
+
+    def test_missing_or_incomplete_channel_data_preserves_the_cap(self):
+        self.controller.settings = replace(self.controller.settings, expected_upstream_channels=4)
+        self.fritz.read_channels.side_effect = TransportError("unavailable")
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertFalse(self.poll(90))
+        self.fritz.read_channels.side_effect = None
+        self.fritz.read_channels.return_value = parse_upstream_channels(channels(("64QAM",)))
+        with self.assertLogs("fritz_qbt", level="WARNING") as logs:
+            self.assertFalse(self.poll(90))
+        self.assertIn("channel table is incomplete", logs.output[0])
+        self.assertEqual(self.qbt.cap_commands, [])
+        self.assertIsNone(self.controller.last_processed)
+
+    def test_final_write_checks_that_channel_data_is_still_fresh(self):
+        original = self.qbt.ensure_upload_limit
+
+        def delayed(*args, **kwargs):
+            self.clock.advance(91)
+            return original(*args, **kwargs)
+
+        self.qbt.ensure_upload_limit = delayed
+        with self.assertLogs("fritz_qbt", level="WARNING") as logs:
+            self.assertFalse(self.poll())
+        self.assertIn("channel observation is stale", logs.output[0])
+        self.assertEqual(self.qbt.cap_commands, [])
+
+    def test_counter_reads_continue_between_phase_aligned_router_polls(self):
+        origin = self.clock.wall
+        starts = []
+        counters = []
         stop = threading.Event()
-        outcomes = iter([True, False, False, False, False, True])
+        self.controller.dry_run = True
 
-        def poll():
-            self.clock.advance(5)
-            ok = next(outcomes)
-            self.controller.failures = 0 if ok else self.controller.failures + 1
-            return ok
+        def router():
+            starts.append(self.clock.wall - origin)
+            stamp = self.clock.wall - self.clock.wall % 60
+            return Sample(stamp, 40, 20)
+
+        def uploaded():
+            counters.append(self.clock.wall - origin)
+            return int((self.clock.wall - origin) * 1_000_000)
+
+        def wait(seconds):
+            self.clock.advance(seconds)
+            if self.clock.wall - origin >= 130:
+                stop.set()
+
+        self.fritz.read_sample.side_effect = router
+        self.qbt.get_uploaded_bytes.side_effect = uploaded
+        stop.wait = wait
+        self.controller.run(stop)
+        self.assertEqual(starts, [0, 5, 65, 125])
+        self.assertEqual(counters, list(range(0, 130, 5)))
+        self.assertEqual(self.qbt.cap_commands, [])
+
+    def test_backoff_is_bounded_and_honors_router_blocktime(self):
+        self.fritz.read_sample.side_effect = [TransportError("unavailable")] * 4 + [LoginBlocked(600)]
+        stop = threading.Event()
+        waits = []
 
         def wait(seconds):
             waits.append(seconds)
             self.clock.advance(seconds)
-            if len(waits) == 6:
+            if len(waits) == 5:
                 stop.set()
 
-        self.controller.poll_once = poll
         stop.wait = wait
-        self.controller.run(stop)
-        self.assertEqual(waits, [55, 60, 120, 240, 300, 55])
-
-    def test_blocktime_is_not_shortened_by_backoff_cap(self):
-        self.fritz.read_sample.side_effect = LoginBlocked(600)
-        stop = Mock()
-        stop.is_set.side_effect = [False, True]
         with self.assertLogs("fritz_qbt", level="WARNING"):
             self.controller.run(stop)
-        stop.wait.assert_called_once_with(600)
-
-    def test_phase_polling_aligns_after_startup_and_keeps_error_backoff(self):
-        self.controller.settings = replace(self.settings, poll_phase_seconds=5)
-        waits = []
-        starts = []
-        stop = threading.Event()
-        outcomes = iter([True, True, False, True])
-
-        def poll():
-            starts.append(self.clock.wall % 60)
-            self.clock.advance(1)
-            ok = next(outcomes)
-            self.controller.failures = 0 if ok else self.controller.failures + 1
-            return ok
-
-        def wait(seconds):
-            waits.append(seconds)
-            self.clock.advance(seconds)
-            if len(waits) == 4:
-                stop.set()
-
-        self.controller.poll_once = poll
-        stop.wait = wait
-        self.controller.run(stop)
-        self.assertEqual(starts, [0, 5, 5, 6])
-        self.assertEqual(waits, [4, 59, 60, 58])
+        self.assertEqual(waits, [60, 120, 240, 300, 600])
+        self.qbt.get_uploaded_bytes.assert_not_called()
