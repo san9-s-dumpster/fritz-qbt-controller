@@ -125,6 +125,11 @@ class FritzBox:
         self._sleep = sleep
         self._blocked_until = 0.0
 
+    def reset_session(self):
+        """Require a fresh SID on the next read, preserving any AVM BlockTime."""
+        self._sid = None
+        self.http.cookies.clear()
+
     def login(self):
         remaining = self._blocked_until - self._monotonic()
         if remaining > 0:

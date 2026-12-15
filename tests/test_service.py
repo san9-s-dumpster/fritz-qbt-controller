@@ -26,6 +26,7 @@ class FakeQbt:
         self.mode = False
         self.cap_commands = []
         self.get_uploaded_bytes = Mock(return_value=20_000_000)
+        self.reset_session = Mock()
 
     def get_mode(self):
         return self.mode
@@ -89,6 +90,74 @@ class ServiceTests(unittest.TestCase):
         with self.assertLogs("fritz_qbt", level="WARNING"):
             self.assertTrue(self.poll(60, own=20))
         self.assertEqual(self.qbt.cap_commands, [488 * 1024])
+
+    def test_short_counter_outage_preserves_credit_through_session_renewal(self):
+        origin = self.clock.wall
+
+        def uploaded():
+            second = self.clock.wall - origin
+            if second in (25, 30):
+                raise TransportError("timeout")
+            return int(second * 300_000)
+
+        self.qbt.get_uploaded_bytes.side_effect = uploaded
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            for _ in range(12):
+                self.controller._sample_upload()
+                self.clock.advance(5)
+        self.assertTrue(self.poll(65, own=10))
+        self.qbt.reset_session.assert_called_once_with()
+        self.assertEqual(self.qbt.limit, 292 * 1024)
+
+    def test_gap_over_15_seconds_requires_new_measurements(self):
+        self.controller._sample_upload()
+        self.clock.advance(5)
+        self.qbt.get_uploaded_bytes.side_effect = TransportError("offline")
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.controller._sample_upload()
+        self.qbt.get_uploaded_bytes.side_effect = None
+        self.clock.advance(11)
+        self.controller._sample_upload()
+        self.assertEqual(len(self.controller.upload_history.readings), 1)
+        self.assertEqual(self.controller.upload_history.readings[0].started_at, self.clock.wall)
+
+    def test_short_retries_allow_for_latency_then_back_off_if_still_offline(self):
+        origin = self.clock.wall
+        reads = []
+        stop = threading.Event()
+
+        def uploaded():
+            reads.append(self.clock.wall - origin)
+            self.clock.advance(0.125)
+            if len(reads) > 1:
+                raise TransportError("offline")
+            return 1000
+
+        self.qbt.get_uploaded_bytes.side_effect = uploaded
+        stop.wait = self.clock.advance
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.controller._wait_with_stats(stop, 80)
+        self.assertEqual(len(reads), 5)
+        self.assertLess(reads[3] - reads[0], 15)
+        self.assertGreaterEqual(reads[4] - reads[3], 60)
+
+    def test_isolated_failures_preserve_sessions_and_repeated_counter_failures_renew_qbt(self):
+        self.fritz.read_sample.side_effect = [
+            TransportError("timeout"), Sample(self.clock.wall, 40), TransportError("timeout")
+        ]
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            self.assertFalse(self.controller.poll_once())
+            self.assertTrue(self.controller.poll_once())
+            self.assertFalse(self.controller.poll_once())
+        self.fritz.reset_session.assert_not_called()
+        self.qbt.reset_session.assert_not_called()
+        self.qbt.get_uploaded_bytes.side_effect = TransportError("timeout")
+        with self.assertLogs("fritz_qbt", level="WARNING"):
+            for _ in range(2):
+                self.clock.advance(60)
+                self.controller._sample_upload()
+        self.qbt.reset_session.assert_called_once_with()
+        self.fritz.reset_session.assert_not_called()
 
     def test_duplicate_sample_cannot_change_the_cap(self):
         self.assertTrue(self.poll())
@@ -189,19 +258,53 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(counters, list(range(0, 130, 5)))
         self.assertEqual(self.qbt.cap_commands, [])
 
-    def test_backoff_is_bounded_and_honors_router_blocktime(self):
-        self.fritz.read_sample.side_effect = [TransportError("unavailable")] * 4 + [LoginBlocked(600)]
+    def test_counter_read_can_finish_while_router_request_is_blocked(self):
+        sampled = threading.Event()
         stop = threading.Event()
-        waits = []
+
+        def router():
+            self.assertTrue(sampled.wait(2))
+            stop.set()
+            return Sample(self.clock.wall, 40)
+
+        def uploaded():
+            sampled.set()
+            return 1000
+
+        self.controller.dry_run = True
+        self.fritz.read_sample.side_effect = router
+        self.qbt.get_uploaded_bytes.side_effect = uploaded
+        self.controller.run(stop)
+        self.qbt.get_uploaded_bytes.assert_called_once_with()
+
+    def test_router_backoff_and_blocktime_keep_counter_credit_until_recovery(self):
+        origin = self.clock.wall
+        polls = []
+        counters = []
+        stop = threading.Event()
+
+        def router():
+            polls.append(self.clock.wall - origin)
+            if len(polls) <= 4:
+                raise TransportError("unavailable")
+            if len(polls) == 5:
+                raise LoginBlocked(600)
+            return Sample(self.clock.wall, 65, 10)
+
+        def uploaded():
+            counters.append(self.clock.wall - origin)
+            return int(counters[-1] * 300_000)
 
         def wait(seconds):
-            waits.append(seconds)
             self.clock.advance(seconds)
-            if len(waits) == 5:
+            if self.clock.wall - origin >= 1325:
                 stop.set()
 
+        self.fritz.read_sample.side_effect = router
+        self.qbt.get_uploaded_bytes.side_effect = uploaded
         stop.wait = wait
         with self.assertLogs("fritz_qbt", level="WARNING"):
             self.controller.run(stop)
-        self.assertEqual(waits, [60, 120, 240, 300, 600])
-        self.qbt.get_uploaded_bytes.assert_not_called()
+        self.assertEqual(polls, [0, 60, 180, 420, 720, 1320])
+        self.assertEqual(counters, list(range(0, 1325, 5)))
+        self.assertEqual(self.qbt.cap_commands, [292 * 1024])

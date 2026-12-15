@@ -2,10 +2,11 @@
 
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 
 from .adaptive import calculate_limit
-from .errors import ControllerError, LoginBlocked, ProtocolError
+from .errors import ControllerError, HttpStatus, LoginBlocked, ProtocolError, TransportError
 from .formatting import cap, rate
 from .telemetry import UploadHistory
 
@@ -26,6 +27,7 @@ class Controller:
         self._stats_failures = 0
         self.last_processed = None
         self.failures = 0
+        self._connection_failures = 0
         self.retry_after = 0
 
     def _check_sample_age(self, sample):
@@ -53,20 +55,39 @@ class Controller:
                   capacity, channels, snapshot.ofdma_count)
         return capacity
 
-    def poll_once(self) -> bool:
+    def _router_read(self, read, worker):
+        if worker is None:  # One-shot CLI runs have no ongoing measurement window.
+            return read()
+        # Only router I/O runs in the worker. All qBittorrent access stays serial.
+        pending = worker.submit(read)
+        while not pending.done():
+            until_counter = max(0, self._next_stats_at - self.monotonic())
+            if not wait([pending], timeout=until_counter).done:
+                self._sample_upload()
+        return pending.result()
+
+    def poll_once(self, worker=None) -> bool:
         self.retry_after = 0
         try:
-            sample = self.fritzbox.read_sample()
+            sample = self._router_read(self.fritzbox.read_sample, worker)
             self._check_sample_age(sample)
             if sample.timestamp != self.last_processed:
-                self._update_cap(sample)
+                channels_read_at = self.monotonic()
+                capacity = self._router_read(self._read_capacity, worker)
+                self._update_cap(sample, capacity, channels_read_at)
                 self.last_processed = sample.timestamp
             else:
                 log.debug("Waiting for a new upstream sample")
                 self._sample_upload()
         except ControllerError as exc:
-            self.upload_history.reset()
             self.failures += 1
+            self._connection_failures = self._connection_failures + 1 if isinstance(exc, TransportError) else 0
+            if self._connection_failures == 2:
+                # After sleep, an expired session can return HTTP 400 instead of 401/403.
+                # Reauthenticate on the next scheduled read, never replay a failed write.
+                self.fritzbox.reset_session()
+                self.qbittorrent.reset_session()
+                self._connection_failures = 0
             if isinstance(exc, LoginBlocked):
                 self.retry_after = exc.seconds
             log.warning("Poll failed (%d consecutive) | %s", self.failures, exc)
@@ -74,11 +95,10 @@ class Controller:
         if self.failures:
             log.info("Polling recovered after %d failed polls", self.failures)
             self.failures = 0
+            self._connection_failures = 0
         return True
 
-    def _update_cap(self, sample):
-        channels_read_at = self.monotonic()
-        capacity = self._read_capacity()
+    def _update_cap(self, sample, capacity, channels_read_at):
         self._check_channel_age(channels_read_at)
         if self.qbittorrent.get_mode():
             raise ProtocolError("Upload control requires normal qBittorrent speed mode")
@@ -124,9 +144,21 @@ class Controller:
             uploaded = self.qbittorrent.get_uploaded_bytes()
             self.upload_history.add(started, self.wall_clock(), self.monotonic(), uploaded)
         except ControllerError as exc:
-            self.upload_history.reset()
             self._stats_failures += 1
-            delay = self._retry_delay(self._stats_failures)
+            if isinstance(exc, TransportError) and self._stats_failures % 2 == 0:
+                self.qbittorrent.reset_session()
+            # A cumulative counter can bridge missed reads. Let UploadHistory
+            # check the actual gap when a good reading arrives.
+            denied = isinstance(exc, HttpStatus) and exc.status in (401, 403)
+            if not isinstance(exc, TransportError) or denied:
+                delay = self._retry_delay(self._stats_failures)
+            elif self._stats_failures == 1:
+                delay = self.settings.stats_poll_seconds
+            elif self._stats_failures == 2:
+                # Leave room for request latency before reaching the gap limit.
+                delay = self.settings.stats_poll_seconds * 0.8
+            else:
+                delay = self._retry_delay(self._stats_failures - 2)
             self._next_stats_at = self.monotonic() + delay
             log.warning("Could not read qBittorrent upload counter (%s) | retry in %.0fs", exc, delay)
             return
@@ -144,12 +176,13 @@ class Controller:
                 self._sample_upload()
 
     def run(self, stop):
-        while not stop.is_set():
-            if self.poll_once():
-                period = self.settings.poll_seconds
-                phase = self.settings.poll_phase_seconds
-                delay = (phase - self.wall_clock()) % period or period
+        with ThreadPoolExecutor(max_workers=1) as router:
+            while not stop.is_set():
+                if self.poll_once(router):
+                    period = self.settings.poll_seconds
+                    phase = self.settings.poll_phase_seconds
+                    delay = (phase - self.wall_clock()) % period or period
+                else:
+                    # AVM may ask for a retry delay longer than our backoff maximum.
+                    delay = max(self._retry_delay(self.failures), self.retry_after)
                 self._wait_with_stats(stop, max(1, delay))
-            else:
-                # AVM may ask for a retry delay longer than our backoff maximum.
-                stop.wait(max(self._retry_delay(self.failures), self.retry_after))

@@ -58,6 +58,13 @@ phase within that interval. Upload counters are sampled every five seconds by
 default. The [example config](config.example.toml) shows the required settings.
 Use its layout when migrating a config from an older checkout.
 
+After two consecutive connection or HTTP failures during polling, the
+controller clears both sessions and signs in again on the next request to
+each service. It never immediately repeats a failed change to the upload cap.
+Upload sampling continues during slow router requests and retry delays.
+If a counter read fails, the next successful read can bridge a gap of up
+to 15 seconds at the default settings. Longer gaps require fresh measurements.
+
 ## Eddie VPN Up hook
 
 Run `python -m fritz_qbt.eddie --apply` from the project directory in the

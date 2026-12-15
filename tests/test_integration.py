@@ -231,6 +231,31 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(controllers[0].returncode, -signal.SIGTERM)
             self.assertIn("qBittorrent exited | stopping upload controller", "\n".join(logs.output))
 
+    def test_repeated_http_400_renews_sessions_before_the_next_poll(self):
+        with fake_server() as state:
+            settings, fritz, qbt = clients(state)
+            clock = Clock()
+            controller = Controller(settings, fritz, qbt, dry_run=False,
+                                    wall_clock=lambda: clock.wall, monotonic=lambda: clock.mono)
+            self.assertTrue(controller.poll_once())
+            clock.wall += 8 * 3600
+            state.docsis_status = 400
+            with self.assertLogs("fritz_qbt", level="WARNING"):
+                for delay in (60, 120):
+                    state.sample = segment([40], last=clock.wall)
+                    self.assertFalse(controller.poll_once())
+                    clock.advance(delay)
+            self.assertEqual(state.upload_changes, [1024])
+            self.assertEqual(state.events.count(("POST", "/router/login_sid.lua")), 1)
+            state.docsis_status = 200
+            state.sample = segment([40], last=clock.wall)
+            self.assertTrue(controller.poll_once())
+            self.assertEqual(state.events.count(("POST", "/router/login_sid.lua")), 2)
+            self.assertEqual(state.events.count(("POST", "/qbt/api/v2/auth/login")), 2)
+            self.assertEqual(len(state.upload_changes), 2)
+            self.assertGreater(state.upload_limit, 1024)
+            self.assertEqual(controller.failures, 0)
+
     def test_real_http_channel_query_reuses_sid_and_reports_partial_capacity(self):
         with fake_server() as state:
             _, fritz, _ = clients(state)

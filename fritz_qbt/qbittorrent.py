@@ -14,9 +14,12 @@ class QBittorrent:
         self._authenticated = False
         self._headers = {"Referer": http.base_url + "/"}
 
-    def login(self):
+    def reset_session(self):
         self._authenticated = False
         self.http.cookies.clear()
+
+    def login(self):
+        self.reset_session()
         result = self.http.request(
             "/api/v2/auth/login", method="POST", headers=self._headers,
             form={"username": self.username, "password": self._password},
