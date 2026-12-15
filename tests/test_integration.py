@@ -165,7 +165,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(state.upload_changes, [])
             self.assertIn(("POST", "/router/data.lua"), state.events)
             output = "\n".join(logs.output)
-            self.assertIn("target 80% of DOCSIS capacity", output)
+            self.assertIn("target 65% of DOCSIS capacity", output)
             self.assertIn("Would set cap from unlimited to 1.00 KiB/s (dry run)", output)
             for secret in ("1example!", "fake-session", "0123456789abcdef", "test secret & +"):
                 self.assertNotIn(secret, output)
@@ -192,7 +192,7 @@ class IntegrationTests(unittest.TestCase):
                 state.sample = segment([percent], last=clock.wall)
                 self.assertTrue(controller.poll_once())
                 clock.advance(60)
-            self.assertEqual(state.upload_changes, [1_536_000, 512_000, 1024, 1_536_000])
+            self.assertEqual(state.upload_changes, [959_488, 319_488, 1024, 959_488])
             writes = [path for method, path in state.events if method == "POST" and "/transfer/" in path]
             self.assertEqual(writes, ["/qbt/api/v2/transfer/setUploadLimit"] * 4)
             self.assertEqual(state.events.count(("POST", "/qbt/api/v2/auth/login")), 1)

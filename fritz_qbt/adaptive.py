@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-TARGET_PERCENT = 80
+TARGET_PERCENT = 65
 
 
 @dataclass(frozen=True)

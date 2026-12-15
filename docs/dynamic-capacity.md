@@ -27,7 +27,7 @@ in a channel make the estimate unavailable. OFDMA capacity is excluded because
 the SC-QAM formula does not describe OFDMA profiles.
 
 The controller uses the sum as the total capacity estimate and budgets up to
-80% of it. Lower QAM reduces the sum automatically. If channel data is invalid,
+65% of it. Lower QAM reduces the sum automatically. If channel data is invalid,
 unavailable or too old, the controller keeps the existing cap and follows its
 normal retry schedule.
 
@@ -50,13 +50,13 @@ capacity = estimated total upstream rate
 observed traffic = capacity × router total utilization
 qBittorrent credit = min(measured qBittorrent upload, capacity × router own utilization)
 background traffic = observed traffic − qBittorrent credit
-upload cap = min(own uplink speed, 0.80 × capacity − background traffic)
+upload cap = min(own uplink speed, 0.65 × capacity − background traffic)
 ```
 
 For an 80 Mbit/s estimate, 60% total utilization means about 48 Mbit/s of
 observed traffic. If qBittorrent accounted for 8 Mbit/s, estimated background
-traffic is 40 Mbit/s. Subtracting that from the 64 Mbit/s target leaves a
-24 Mbit/s qBittorrent cap before rounding. Caps are rounded down to whole KiB/s.
+traffic is 40 Mbit/s. Subtracting that from the 52 Mbit/s target leaves a
+12 Mbit/s qBittorrent cap before rounding. Caps are rounded down to whole KiB/s.
 If headroom is exhausted, the cap bottoms out at 1 KiB/s because qBittorrent
 reads zero as unlimited.
 

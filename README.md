@@ -8,7 +8,7 @@ with no runtime dependencies.
 
 The controller sets the normal qBittorrent upload cap once per fresh router
 sample, usually once a minute. It budgets
-**80% of estimated total upstream capacity**, subtracts the previous minute's
+**65% of estimated total upstream capacity**, subtracts the previous minute's
 estimated background upload, and uses the remainder as the next cap, up to your
 own uplink speed. Background upload includes your other devices and everyone
 else on the segment. When the router and qBittorrent both report usable data,
@@ -23,7 +23,7 @@ A typical log line shows the router's sample time, upstream utilization,
 estimated capacity, qBittorrent credit, and upload cap in qBittorrent's units.
 
 ```text
-21:24:00 upstream 60.0% of 80.0 Mbit/s | qBittorrent credit 976.56 KiB/s | Cap set from 1.50 MiB/s to 2.86 MiB/s
+21:24:00 upstream 60.0% of 80.0 Mbit/s | qBittorrent credit 976.56 KiB/s | Cap set from 1.50 MiB/s to 1.43 MiB/s
 ```
 
 See the [DOCSIS capacity model and upload calculation](docs/dynamic-capacity.md) for details.

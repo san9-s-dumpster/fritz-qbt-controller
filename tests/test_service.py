@@ -57,11 +57,11 @@ class ServiceTests(unittest.TestCase):
 
     def test_uses_each_new_minute_directly_in_both_directions(self):
         self.qbt.limit = 97 * 1024
-        for total, expected in ((40, 3906 * 1024), (90, 1024), (30, 4882 * 1024)):
+        for total, expected in ((40, 2441 * 1024), (90, 1024), (30, 3417 * 1024)):
             self.assertTrue(self.poll(total))
             self.assertEqual(self.qbt.limit, expected)
             self.clock.advance(60)
-        self.assertEqual(self.qbt.cap_commands, [3906 * 1024, 1024, 4882 * 1024])
+        self.assertEqual(self.qbt.cap_commands, [2441 * 1024, 1024, 3417 * 1024])
 
     def test_uses_measured_qbittorrent_bytes_from_the_same_interval(self):
         for second in range(-65, 1, 5):
@@ -70,7 +70,7 @@ class ServiceTests(unittest.TestCase):
         # Delay the next stats read because the minute boundary is already observed.
         self.controller._next_stats_at = self.clock.mono + 5
         with self.assertLogs("fritz_qbt", level="INFO") as logs:
-            self.assertTrue(self.poll(80, own=10))
+            self.assertTrue(self.poll(65, own=10))
         self.assertEqual(self.qbt.limit, 292 * 1024)
         self.assertEqual(len(logs.output), 1)
         self.assertIn("qBittorrent credit 292.97 KiB/s", logs.output[0])
@@ -81,21 +81,21 @@ class ServiceTests(unittest.TestCase):
         self.controller.dry_run = True
         with self.assertLogs("fritz_qbt", level="INFO") as logs:
             self.assertTrue(self.poll())
-        self.assertIn("Would set cap from 97.00 KiB/s to 3.81 MiB/s (dry run)", logs.output[0])
+        self.assertIn("Would set cap from 97.00 KiB/s to 2.38 MiB/s (dry run)", logs.output[0])
         self.assertEqual(self.qbt.cap_commands, [])
 
     def test_unavailable_counters_use_zero_credit(self):
         self.qbt.get_uploaded_bytes.side_effect = TransportError("unavailable")
         with self.assertLogs("fritz_qbt", level="WARNING"):
             self.assertTrue(self.poll(60, own=20))
-        self.assertEqual(self.qbt.cap_commands, [1953 * 1024])
+        self.assertEqual(self.qbt.cap_commands, [488 * 1024])
 
     def test_duplicate_sample_cannot_change_the_cap(self):
         self.assertTrue(self.poll())
         self.clock.advance(60)
         self.qbt.limit = 97 * 1024
         self.assertTrue(self.poll(0, age=60))
-        self.assertEqual(self.qbt.cap_commands, [3906 * 1024])
+        self.assertEqual(self.qbt.cap_commands, [2441 * 1024])
         self.assertEqual(self.qbt.limit, 97 * 1024)
 
     def test_alternative_mode_and_invalid_timestamps_preserve_the_cap(self):
@@ -107,7 +107,7 @@ class ServiceTests(unittest.TestCase):
         for age in (151, -11, 60):
             with self.subTest(age=age), self.assertLogs("fritz_qbt", level="WARNING"):
                 self.assertFalse(self.poll(0, age=age))
-        self.assertEqual(self.qbt.cap_commands, [3906 * 1024])
+        self.assertEqual(self.qbt.cap_commands, [2441 * 1024])
 
     def test_final_write_checks_that_the_minute_is_still_fresh(self):
         original = self.qbt.ensure_upload_limit
