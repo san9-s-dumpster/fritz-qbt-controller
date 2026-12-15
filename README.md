@@ -58,6 +58,18 @@ phase within that interval. Upload counters are sampled every five seconds by
 default. The [example config](config.example.toml) shows the required settings.
 Use its layout when migrating a config from an older checkout.
 
+## Eddie VPN Up hook
+
+Run `python -m fritz_qbt.eddie --apply` from the project directory in the
+background of Eddie's VPN Up hook. The launcher starts qBittorrent if needed,
+waits up to 60 seconds for an authenticated Web API read, then starts the
+controller. Subsequent VPN Up events leave a running controller and its
+upload history alone. If the controller has exited, the next VPN Up event
+starts it again. When qBittorrent exits, the launcher stops the controller
+and exits too.
+Use Eddie's **Wait End = No** for this hook. The launcher requires Linux process
+file descriptors and the configured qBittorrent Web API.
+
 ## Optional systemd user service
 
 The [unit template](systemd/fritz-qbt-controller.service) expects code at

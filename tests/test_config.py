@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fritz_qbt.__main__ import instance_lock, main
+from fritz_qbt.__main__ import main
+from fritz_qbt.locking import instance_lock
 from fritz_qbt.config import load_config
 from fritz_qbt.errors import ConfigError, ControllerError
 from fritz_qbt.http import validate_url

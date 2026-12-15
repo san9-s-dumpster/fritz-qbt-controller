@@ -1,10 +1,7 @@
 """CLI defaults to authenticated read-only dry-run; --apply explicitly enables writes."""
 
 import argparse
-from contextlib import contextmanager
-import fcntl
 import logging
-import os
 from pathlib import Path
 import signal
 import threading
@@ -14,26 +11,9 @@ from .config import load_config
 from .errors import ControllerError
 from .fritzbox import FritzBox
 from .http import HttpClient
+from .locking import instance_lock
 from .qbittorrent import QBittorrent
 from .service import Controller
-
-
-@contextmanager
-def instance_lock():
-    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
-    path = runtime / f"fritz-qbt-{os.getuid()}.lock"
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    except OSError:
-        raise ControllerError("Cannot open service instance lock") from None
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise ControllerError("Another controller instance is already running") from None
-        yield
-    finally:
-        os.close(fd)
 
 
 def main(argv=None):

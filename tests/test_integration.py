@@ -4,6 +4,8 @@ from contextlib import contextmanager
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import signal
+import subprocess
 import tempfile
 import threading
 import time
@@ -14,9 +16,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from fritz_qbt.__main__ import main
 from fritz_qbt.config import Endpoint, Settings
+from fritz_qbt.eddie import main as eddie_main
 from fritz_qbt.errors import HttpStatus, ProtocolError, TransportError
 from fritz_qbt.fritzbox import FritzBox
 from fritz_qbt.http import HttpClient, parse_json
+from fritz_qbt.locking import instance_lock
 from fritz_qbt.qbittorrent import QBittorrent
 from fritz_qbt.service import Controller
 from tests.test_fritzbox import segment, session
@@ -169,6 +173,63 @@ class IntegrationTests(unittest.TestCase):
             self.assertIn("Would set cap from unlimited to 1.00 KiB/s (dry run)", output)
             for secret in ("1example!", "fake-session", "0123456789abcdef", "test secret & +"):
                 self.assertNotIn(secret, output)
+
+    def test_eddie_skips_startup_when_controller_already_holds_lock(self):
+        with tempfile.TemporaryDirectory() as runtime, patch.dict("os.environ", {"XDG_RUNTIME_DIR": runtime}), \
+             patch("fritz_qbt.eddie.signal.signal"), patch("fritz_qbt.eddie.logging.basicConfig"), \
+             patch("fritz_qbt.eddie._find_qbittorrent") as find_qbt, instance_lock():
+            self.assertEqual(eddie_main(["--apply"]), 0)
+            find_qbt.assert_not_called()
+
+    def test_eddie_keeps_controller_across_reconnects_and_stops_on_qbittorrent_exit(self):
+        start_process = subprocess.Popen
+
+        def start_placeholder():
+            child = start_process(["/usr/bin/sleep", "30"])
+
+            def clean_up():
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=3)
+
+            self.addCleanup(clean_up)
+            return child
+
+        with fake_server() as state, tempfile.TemporaryDirectory() as runtime:
+            settings, _, _ = clients(state)
+            qbt_process = start_placeholder()
+            controllers = []
+
+            def start(command, **kwargs):
+                if command == ["/usr/bin/qbittorrent"]:
+                    self.assertTrue(kwargs["start_new_session"])
+                    return qbt_process
+                self.assertIn("--apply", command)
+                # Only initial startup needs the launcher's readiness check.
+                self.assertEqual(state.events.count(("GET", "/qbt/api/v2/transfer/uploadLimit")), 1)
+                self.assertFalse(controllers, "VPN Up replaced the running controller")
+                self.assertIsNone(qbt_process.poll())
+                controller_process = start_placeholder()
+                controllers.append(controller_process)
+                for _ in range(2):
+                    self.assertEqual(eddie_main(["--apply"]), 0)
+                    self.assertIsNone(controller_process.poll())
+                    self.assertIsNone(qbt_process.poll())
+                qbt_process.terminate()
+                return controller_process
+
+            with patch.dict("os.environ", {"XDG_RUNTIME_DIR": runtime}), \
+                 patch("fritz_qbt.eddie.signal.signal"), \
+                 patch("fritz_qbt.eddie._find_qbittorrent", return_value=None) as find_qbt, \
+                 patch("fritz_qbt.eddie.load_config", return_value=settings), \
+                 patch("fritz_qbt.eddie.logging.basicConfig"), \
+                 patch("fritz_qbt.eddie.subprocess.Popen", side_effect=start), \
+                 self.assertLogs("fritz_qbt.eddie", level="INFO") as logs:
+                self.assertEqual(eddie_main(["--apply"]), 0)
+            find_qbt.assert_called_once_with()
+            self.assertEqual(len(controllers), 1)
+            self.assertEqual(controllers[0].returncode, -signal.SIGTERM)
+            self.assertIn("qBittorrent exited | stopping upload controller", "\n".join(logs.output))
 
     def test_real_http_channel_query_reuses_sid_and_reports_partial_capacity(self):
         with fake_server() as state:
